@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QSettings, Qt, QThread, Signal, QRunnable, Q
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QFileDialog, QHeaderView, QMessageBox, QTableWidgetItem, QToolTip, QWidget
 
+from app.services.utilities import hover_tip_allowed
 from app.services.analysis_service import AnalysisService
 from app.services import ai_provider_service as ai
 from app.pages.analysis_widgets import install_analysis_controls
@@ -267,6 +268,9 @@ class AnalysisPage(QObject):
             self.refresh()
 
     def on_stats_updated(self, _stats):
+        window = self.ui.analysis_page.window()
+        if not window.isVisible() or window.isMinimized():
+            return
         if (self.ui.stacked_widget.currentWidget() is self.ui.analysis_page
                 and (datetime.now() - self.last_series_refresh).total_seconds() >= 30
                 and not self.refresh_timer.isActive() and not self.series_pool.activeThreadCount()):
@@ -574,7 +578,8 @@ class AnalysisPage(QObject):
     def handle_plot_hover(self, scene_pos, plot=None):
         from bisect import bisect_left
         plot = plot or self.analysis_plot
-        if not plot.isVisible() or not self.hover_points:
+        if not hover_tip_allowed(plot) or not self.hover_points:
+            QToolTip.hideText()
             return
         view = plot.getViewBox()
         view_pos = view.mapSceneToView(scene_pos)
@@ -606,6 +611,9 @@ class AnalysisPage(QObject):
             QToolTip.showText(QCursor.pos(), message, plot)
 
     def show_point_tooltip(self, key, idx):
+        if not hover_tip_allowed(self.analysis_plot):
+            QToolTip.hideText()
+            return
         if idx < 0 or idx >= len(self.hover_points):
             return
 

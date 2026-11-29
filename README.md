@@ -32,6 +32,7 @@ It combines:
 - CPU and GPU temperature tracking with unit toggle (C/F).
 - Fan and clock-related metrics where available from hardware sensors.
 - System tray behavior for background monitoring.
+- Background updates stay quiet: alerts and completion feedback appear inside the app, without automatic tray balloons or completion dialogs. Analysis refreshes are deferred while the window is minimized, and chart hover tips require a visible, active window.
 
 
 ### 2) Cleanup and Optimization

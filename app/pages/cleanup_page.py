@@ -2,7 +2,7 @@ from datetime import datetime
 from time import monotonic
 from PySide6.QtCore import Qt, QSortFilterProxyModel, QThread, Signal, QObject, QSettings
 from PySide6.QtGui import QBrush, QColor, QStandardItemModel, QStandardItem
-from PySide6.QtWidgets import QAbstractItemView, QMessageBox, QHeaderView, QSystemTrayIcon
+from PySide6.QtWidgets import QAbstractItemView, QMessageBox, QHeaderView
 from app.services.cleanup_service import (
     get_disk_usage,
     get_cleanup_targets,
@@ -14,6 +14,7 @@ from app.services.database_service import (
     update_cleanup_deleted,
 )
 from app.services.settings_service import cleanup_history_enabled
+from app.services.utilities import show_inline_status
 
 class ScanWorker(QObject):
     progress = Signal(int)  # emits current file count
@@ -313,12 +314,7 @@ class CleanupPage(QObject):
         self.ui.scan_clean_progress.setVisible(False)
         self.update_disk_usage()
         if not cancelled and total_items == 0:
-            parent = getattr(self.ui, "cleanup_page", None)
-            QMessageBox.information(
-                parent,
-                "No Results Found",
-                "The scan completed, but no cleanup items were found for the selected targets.",
-            )        
+            self.ui.status_text.setText("Status: Scan completed; no cleanup items found for the selected targets.")
 
     def on_scan_done(self):
         self.scan_thread = None
@@ -512,33 +508,12 @@ class CleanupPage(QObject):
             f"Space freed: {self.size_format(size_deleted)}"
             f"{warning_text}"
         )
-        # get parent window via any UI widget (all are children of MainWindow)
-        window = None
-        try:
-            window = self.ui.resultsTable.window()
-        except:
-            pass
-
-        if not window:
-            # fallback: show message with no parent (will still work, just not parented)
-            QMessageBox.information(None, "Cleanup Complete", message)
-            return
-
-        window_visible = window.isVisible()
-        window_minimized = bool(window.windowState() & Qt.WindowState.WindowMinimized)
-        tray_icon = getattr(window, "tray_icon", None)
-
-        # use tray notification if app is hidden
-        if (not window_visible or window_minimized) and tray_icon and tray_icon.isVisible():
-            tray_icon.showMessage(
-                "Cleanup Complete",
-                message,
-                QSystemTrayIcon.MessageIcon.Information,
-                5000,
-            )
-            return
-
-        QMessageBox.information(window, "Cleanup Complete", message)
+        self.last_cleanup_message = message
+        status_label = getattr(self.ui, "status_text", None)
+        if status_label is not None:
+            skipped = f"; {len(failed_entries)} files skipped" if failed_entries else ""
+            status_label.setText(f"Status: Cleaned {removed} files; freed {self.size_format(size_deleted)}{skipped}")
+        show_inline_status(getattr(self.ui, "resultsTable", None), message.replace("\n", " "))
 
     def on_clean_done(self):
         self.clean_thread = None

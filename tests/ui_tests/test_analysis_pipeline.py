@@ -123,3 +123,38 @@ def test_provider_switch_during_request_cannot_overwrite_current_provider(analys
     assert page.cache_slot(page.pending_ai_range_text, provider_identity=original.identity) in page.ai_cache()
     page.on_ai_analysis_failed("Old provider failure")
     assert "Old provider failure" not in page.ui.ai_summary_output.toPlainText()
+
+
+@pytest.mark.parametrize("state", ["visible", "hidden", "minimized"])
+def test_timeframe_changes_never_open_additional_windows(analysis_page, qtbot, state):
+    from PySide6.QtWidgets import QApplication
+    from tests.ui_tests.test_no_background_popups import WindowShows
+    page, _store, _units, window = analysis_page
+    if state == "hidden":
+        window.hide()
+    elif state == "minimized":
+        window.showMinimized()
+    QApplication.processEvents()
+    recorder = WindowShows()
+    QApplication.instance().installEventFilter(recorder)
+    try:
+        for index in (1, 2, 4):
+            page.ui.analysis_range_combo.setCurrentIndex(index)
+            selected = page.ui.analysis_range_combo.currentText()
+            qtbot.waitUntil(lambda: page.current_context is not None and page.current_context[0] == selected, timeout=5000)
+        assert recorder.windows == []
+        if state == "hidden":
+            assert not window.isVisible()
+        elif state == "minimized":
+            assert window.isMinimized()
+    finally:
+        QApplication.instance().removeEventFilter(recorder)
+
+
+def test_periodic_analysis_refresh_is_deferred_while_minimized(analysis_page):
+    page, _store, units, window = analysis_page
+    window.showMinimized()
+    page.last_series_refresh = datetime.min
+    generation = page.series_generation
+    units.stats_updated.emit({"cpu": 25})
+    assert page.series_generation == generation

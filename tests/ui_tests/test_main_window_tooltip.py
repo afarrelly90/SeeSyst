@@ -161,7 +161,7 @@ class FakeTray:
         return True
 
 
-def test_show_alert_notification_uses_tray_when_visible():
+def test_show_alert_notification_stays_inline_even_with_visible_tray():
     window = MainWindow.__new__(MainWindow)
     window.alert_service = DummyAlertService()
     window.monitoring_service = DummyMonitoringService("C")
@@ -171,8 +171,8 @@ def test_show_alert_notification_uses_tray_when_visible():
 
     window.show_alert_notification({"key": "cpu_temp"})
 
-    assert window.notification_tray_icon.messages == [("Alert", "Details")]
-    assert status.messages == []
+    assert window.notification_tray_icon.messages == []
+    assert status.messages == [("Alert: Details", 10000)]
 
 
 def test_show_alert_notification_falls_back_to_status_bar():
@@ -263,8 +263,7 @@ def test_close_event_minimizes_to_tray_when_available(monkeypatch):
 
     assert event.ignored is True
     assert hide_calls == [True]
-    assert window.first_minimize is False
-    assert window.tray_icon.messages
+    assert window.tray_icon.messages == []
 
 
 def test_quit_application_sets_force_close_and_hides_tray(monkeypatch):
@@ -298,7 +297,6 @@ def test_setup_system_tray_wires_actions_and_shows_icon(monkeypatch):
     assert isinstance(window.tray_icon.context_menu, FakeMenu)
     assert len(window.tray_icon.context_menu.actions) == 2
     assert window.tray_icon.show_called is True
-    assert window.first_minimize is True
 
 
 def test_setup_notification_tray_builds_icon_and_shows(monkeypatch):
@@ -341,8 +339,7 @@ def test_change_event_minimize_to_tray_branch(monkeypatch):
 
     assert event.ignored is True
     assert hidden == [True]
-    assert window.first_minimize is False
-    assert window.tray_icon.messages
+    assert window.tray_icon.messages == []
 
 
 def test_show_page_sets_current_widget_and_checks_button():

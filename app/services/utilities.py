@@ -6,6 +6,25 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QMessageBox
 
 
+def hover_tip_allowed(widget):
+    """Never show chart tooltips outside a visible, active application window."""
+    try:
+        window = widget.window()
+        return widget.isVisible() and window.isVisible() and not window.isMinimized() and window.isActiveWindow()
+    except (AttributeError, RuntimeError):
+        return False
+
+
+def show_inline_status(widget, message, timeout=10000):
+    """Record feedback in the existing window without creating or restoring UI."""
+    try:
+        window = widget.window()
+        status = window.statusBar()
+        status.showMessage(message, timeout)
+    except (AttributeError, RuntimeError):
+        pass
+
+
 def avg(values):
     if not values:
         return None

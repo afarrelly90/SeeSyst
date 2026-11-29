@@ -911,6 +911,7 @@ def test_update_cpu_gpu_labels_and_clear_history_cache_reset_state():
 
 
 def test_reference_line_helpers_and_hover_tooltips(monkeypatch):
+    monkeypatch.setattr(monitoring_mod, "hover_tip_allowed", lambda _plot: True)
     page = make_page()
     page.monitoring_service = DummyMonitoringService()
 

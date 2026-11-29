@@ -320,7 +320,7 @@ def test_on_scan_finished_cancelled_sets_cancelled_status_without_save(monkeypat
     assert saved["count"] == 0
 
 
-def test_on_scan_finished_empty_results_shows_prompt(monkeypatch):
+def test_on_scan_finished_empty_results_updates_status_without_prompt(monkeypatch):
     page = make_page_for_flow_tests(ui=DummyUi())
     page.scan_worker = DummyWorker(cancelled=False)
     page.results_model = DummyModel()
@@ -334,9 +334,8 @@ def test_on_scan_finished_empty_results_shows_prompt(monkeypatch):
 
     page.on_scan_finished([])
 
-    assert captured["title"] == "No Results Found"
-    assert "no cleanup items were found" in captured["message"].lower()
-    assert page.ui.status_text.text == "Status: Completed"
+    assert captured == {}
+    assert "no cleanup items found" in page.ui.status_text.text
     assert page.ui.items_found.text == "Items found: 0"
     assert page.ui.total_size.text == "Total size: 0 B"
 

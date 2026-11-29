@@ -2,7 +2,7 @@
 # main application window managing navigation and pages
 import os
 import sys
-from PySide6.QtWidgets import QMainWindow, QSystemTrayIcon, QMenu, QApplication, QMessageBox
+from PySide6.QtWidgets import QMainWindow, QSystemTrayIcon, QMenu, QApplication, QMessageBox, QToolTip
 from PySide6.QtCore import QPropertyAnimation, QEasingCurve, QSize
 from PySide6.QtCore import QSettings
 from app.pages.analysis_page import AnalysisPage
@@ -91,7 +91,7 @@ class MainWindow(QMainWindow):
         else:
             if QSystemTrayIcon.isSystemTrayAvailable():
                 self.setup_notification_tray(icon_path)
-                print("running in dev mode alert notifications enabled")
+                print("running in dev mode with a status tray icon")
             else:
                 print("running in dev mode tray feature disabled")
 
@@ -195,7 +195,6 @@ class MainWindow(QMainWindow):
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray_icon.show()
             print("system tray icon created successfully")
-        self.first_minimize = True
 
     def setup_notification_tray(self, icon_path):
         self.notification_tray_icon = QSystemTrayIcon(self)
@@ -218,16 +217,7 @@ class MainWindow(QMainWindow):
         title, message = self.alert_service.create_notification_message(event,
             self.monitoring_service.format_temperature, )
 
-        if (self.notification_tray_icon is not None and self.notification_tray_icon.isVisible()):
-            self.notification_tray_icon.showMessage(
-                title,
-                message,
-                QSystemTrayIcon.MessageIcon.Warning,
-                7000,
-            )
-            return
-
-        # fallback for development/no tray scenarios
+        # Alerts stay in the dashboard/history and the existing status bar.
         self.statusBar().showMessage(f"{title}: {message}", 10000)
 
     def update_tray_tooltip(self, stats):
@@ -263,20 +253,11 @@ class MainWindow(QMainWindow):
     def changeEvent(self, event):
         if event.type() == event.Type.WindowStateChange:
             if self.windowState() & Qt.WindowState.WindowMinimized:
+                QToolTip.hideText()
                 # only minimize to tray in production mode
                 if self.is_production and QSystemTrayIcon.isSystemTrayAvailable():
                     event.ignore()
                     self.hide()
-
-                    # show notification on first minimize
-                    if self.first_minimize:
-                        self.tray_icon.showMessage(
-                            "SeeSyst",
-                            "Application minimized to tray. Double click the tray icon to restore.",
-                            QSystemTrayIcon.MessageIcon.Information,
-                            2000
-                        )
-                        self.first_minimize = False
                     return
         super().changeEvent(event)
 
@@ -296,14 +277,7 @@ class MainWindow(QMainWindow):
         if QSystemTrayIcon.isSystemTrayAvailable():
             event.ignore()
             self.hide()
-            if self.first_minimize:
-                self.tray_icon.showMessage(
-                    "SeeSyst",
-                    "Application is still running in the tray. Right click the tray icon to quit.",
-                    QSystemTrayIcon.MessageIcon.Information,
-                    2000
-                )
-                self.first_minimize = False
+            QToolTip.hideText()
         else:
             self.shutdown_workers()
             event.accept()

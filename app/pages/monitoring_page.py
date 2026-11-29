@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QCursor
 from PySide6.QtWidgets import QWidget, QComboBox, QLabel, QHBoxLayout, QVBoxLayout, QToolTip
 
+from app.services.utilities import hover_tip_allowed
 from app.services.monitoring_service import MAX_HISTORY_POINTS as DEFAULT_MAX_HISTORY_POINTS
 from app.services.utilities import configure_plot_curve_rendering
 from app.services.utilities import configure_plot_widget_rendering
@@ -867,6 +868,10 @@ class StatsPage:
         return f"{value:.1f}{unit}"
 
     def on_reference_line_hover(self, plot_widget, scene_pos):
+        if not hover_tip_allowed(plot_widget):
+            self.last_reference_hover = None
+            QToolTip.hideText()
+            return
         if not hasattr(self, "reference_line_meta"):
             self.reference_line_meta = {}
         if not hasattr(self, "last_reference_hover"):

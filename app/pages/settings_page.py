@@ -1,7 +1,8 @@
 from PySide6.QtCore import QSettings
 from app.pages.ai_settings_panel import AISettingsPanel
+from app.services.utilities import show_inline_status
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QMessageBox, QSizePolicy
+from PySide6.QtWidgets import QApplication, QMessageBox, QSizePolicy, QLabel
 from app.services.settings_service import (
     apply_theme as set_app_theme,
     is_dark_mode,
@@ -34,6 +35,9 @@ class SettingsPage:
         self.setup_settings_controls()
         self.ai_panel = AISettingsPanel(self.ui.settings_page)
         self.ui.verticalLayout_39.insertWidget(1, self.ai_panel)
+        self.data_status = QLabel(self.ui.controls_frame)
+        self.data_status.setWordWrap(True)
+        self.ui.verticalLayout_37.addWidget(self.data_status)
 
     def shutdown(self):
         self.ai_panel.shutdown()
@@ -276,20 +280,23 @@ class SettingsPage:
         )
         self.update_pause_monitoring_button()
 
+    def show_data_status(self, message):
+        self.last_data_status = message
+        label = getattr(self, "data_status", None)
+        if label is not None:
+            label.setText(message)
+        show_inline_status(self.ui.settings_page, message)
+
     def on_data_deleted(self):
         for callback in (getattr(self, "clear_monitoring_cache", None), getattr(self, "clear_analysis_cache", None)):
             if callable(callback):
                 callback()
-        QMessageBox.information(self.ui.settings_page, "Delete All Data", "All saved monitoring and history data has been deleted.")
+        self.show_data_status("All saved monitoring and history data has been deleted.")
 
     def on_delete_all_data_clicked(self):
         has_data_to_delete = getattr(self.monitoring_service, "has_data_to_delete", None)
         if callable(has_data_to_delete) and not has_data_to_delete():
-            QMessageBox.information(
-                self.ui.settings_page,
-                "Delete All Data",
-                "There is no saved data to delete.",
-            )
+            self.show_data_status("There is no saved data to delete.")
             return
 
         confirmation = QMessageBox(self.ui.settings_page)
@@ -340,11 +347,7 @@ class SettingsPage:
             )
             return
 
-        QMessageBox.information(
-            self.ui.settings_page,
-            "Delete All Data",
-            "All saved monitoring and history data has been deleted.",
-        )
+        self.show_data_status("All saved monitoring and history data has been deleted.")
 
     def theme_mode(self):
         if self.ui.dark_option.isChecked():

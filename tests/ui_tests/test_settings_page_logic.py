@@ -559,7 +559,8 @@ def test_on_delete_all_data_clicked_confirms_then_deletes(monkeypatch):
     assert page.monitoring_service.delete_calls == 1
     assert cleared["monitoring"] == 1
     assert cleared["analysis"] == 1
-    assert len(infos) == 1
+    assert infos == []
+    assert page.last_data_status == "All saved monitoring and history data has been deleted."
 
 
 def test_on_delete_all_data_clicked_aborts_when_not_confirmed(monkeypatch):
@@ -620,7 +621,7 @@ def test_on_delete_all_data_clicked_aborts_when_not_confirmed(monkeypatch):
     assert page.monitoring_service.delete_calls == 0
 
 
-def test_on_delete_all_data_clicked_shows_info_when_no_data(monkeypatch):
+def test_on_delete_all_data_clicked_shows_inline_info_when_no_data(monkeypatch):
     page = make_page()
     page.monitoring_service.has_data = False
     infos = []
@@ -646,8 +647,8 @@ def test_on_delete_all_data_clicked_shows_info_when_no_data(monkeypatch):
     page.on_delete_all_data_clicked()
 
     assert page.monitoring_service.delete_calls == 0
-    assert len(infos) == 1
-    assert "no saved data" in infos[0][2].lower()
+    assert infos == []
+    assert "no saved data" in page.last_data_status.lower()
 
 
 def test_load_settings_defaults_logging_toggles_to_enabled():
