@@ -92,6 +92,18 @@ def test_failed_check_does_not_open_a_dialog_or_offer_installation(panel, qtbot,
     assert not window.isVisible()
 
 
+def test_successful_check_for_current_version_shows_installed_version_inline(panel, qtbot, monkeypatch):
+    widget, window = panel
+    monkeypatch.setattr(updates, "check_latest", lambda **_kwargs: None)
+    widget.check_now()
+    qtbot.waitUntil(lambda: not widget.busy, timeout=5000)
+    assert "No newer published stable release" in widget.status.text()
+    assert updates.__version__ in widget.status.text()
+    assert not widget.download_button.isEnabled()
+    assert not widget.install_button.isEnabled()
+    assert not window.isVisible()
+
+
 def test_failed_helper_does_not_quit_the_running_app(panel, monkeypatch, tmp_path):
     widget, _window = panel
     widget.stage = tmp_path

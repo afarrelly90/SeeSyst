@@ -2,10 +2,13 @@ import hashlib
 import io
 import json
 import os
+import socket
+import ssl
 import struct
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import psutil
@@ -50,6 +53,92 @@ def test_github_check_offers_the_privacy_release_only_to_older_builds(monkeypatc
     assert bool(release) is offered
     if release:
         assert release.version == "1.0.1"
+
+
+def failing_opener(monkeypatch, failure):
+    def fail(_request, timeout):
+        raise failure
+    monkeypatch.setattr(updates.urllib.request, "build_opener", lambda *_args: SimpleNamespace(open=fail))
+    monkeypatch.setattr(updates.urllib.request, "getproxies", lambda: {})
+
+
+@pytest.mark.parametrize("reason,expected", [
+    (ssl.SSLCertVerificationError(1, "private-secret"), "certificate"),
+    (ssl.SSLError(1, "private-secret"), "secure connection"),
+    (socket.gaierror(11001, "private-secret"), "resolve GitHub"),
+    (TimeoutError("private-secret"), "timed out"),
+    (PermissionError(10013, "private-secret"), "Windows blocked"),
+    (ConnectionRefusedError(10061, "private-secret"), "refused"),
+    (ConnectionResetError("private-secret"), "interrupted"),
+    (OSError("private-secret"), "Could not reach GitHub"),
+    ("private-secret", "Could not reach GitHub"),
+])
+def test_connection_errors_explain_the_failure_without_claiming_up_to_date(monkeypatch, reason, expected):
+    failing_opener(monkeypatch, updates.urllib.error.URLError(reason))
+    with pytest.raises(RuntimeError) as failure:
+        updates.check_latest()
+    message = str(failure.value)
+    assert expected in message
+    assert "availability could not be checked" in message
+    assert "private-secret" not in message
+
+
+def test_proxy_failures_do_not_expose_credentials_or_bypass_the_proxy(monkeypatch):
+    failing_opener(monkeypatch, updates.urllib.error.URLError(ConnectionRefusedError()))
+    monkeypatch.setattr(updates.urllib.request, "getproxies", lambda: {"https": "http://user:private-secret@proxy.invalid:8080"})
+    monkeypatch.setattr(updates.urllib.request, "proxy_bypass", lambda _host: False)
+    with pytest.raises(RuntimeError, match="configured proxy") as failure:
+        updates.check_latest()
+    assert "private-secret" not in str(failure.value)
+    assert "proxy.invalid" not in str(failure.value)
+
+
+@pytest.mark.parametrize("code,headers,expected", [
+    (429, {}, "rate limit"),
+    (403, {"X-RateLimit-Remaining": "0"}, "rate limit"),
+    (403, {}, "HTTP 403"),
+    (407, {}, "proxy requires authentication"),
+])
+def test_rate_limits_and_http_failures_are_not_reported_as_up_to_date(monkeypatch, code, headers, expected):
+    body = io.BytesIO(b"private-secret")
+    failing_opener(monkeypatch, updates.urllib.error.HTTPError(updates.LATEST_URL, code, "private-secret", headers, body))
+    with pytest.raises(RuntimeError, match=expected) as failure:
+        updates.check_latest()
+    assert body.closed
+    assert "private-secret" not in str(failure.value)
+
+
+def test_absent_latest_release_is_normal_but_missing_download_asset_is_an_error(monkeypatch):
+    body = io.BytesIO()
+    failing_opener(monkeypatch, updates.urllib.error.HTTPError(updates.LATEST_URL, 404, "Not Found", {}, body))
+    assert updates.check_latest() is None
+    assert body.closed
+    failing_opener(monkeypatch, updates.urllib.error.HTTPError("https://github.com/missing.exe", 404, "Not Found", {}, io.BytesIO()))
+    with pytest.raises(RuntimeError, match="HTTP 404"):
+        updates.open_url("https://github.com/missing.exe")
+
+
+def test_timeout_while_reading_release_metadata_is_reported_as_a_failed_check(monkeypatch):
+    class SlowResponse(io.BytesIO):
+        def read(self, _size):
+            raise TimeoutError("private-secret")
+    response = SlowResponse()
+    monkeypatch.setattr(updates, "open_url", lambda _url: response)
+    with pytest.raises(RuntimeError, match="timed out"):
+        updates.check_latest()
+    assert response.closed
+
+
+def test_interrupted_network_download_removes_the_partial_executable(tmp_path, monkeypatch):
+    class InterruptedDownload(io.BytesIO):
+        def read(self, size):
+            if self.tell():
+                raise TimeoutError("private-secret")
+            return super().read(size)
+    monkeypatch.setattr(updates, "open_url", lambda _url: InterruptedDownload(executable()))
+    with pytest.raises(RuntimeError, match="update download could not be completed"):
+        updates.download_release(updates.parse_release(release_data(), "1.0.0"), tmp_path, "x64")
+    assert not (tmp_path / "update.exe").exists()
 
 
 @pytest.mark.parametrize("field", ["draft", "prerelease"])

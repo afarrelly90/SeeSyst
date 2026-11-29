@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import re
+import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -54,6 +56,46 @@ class GitHubRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _connection_message(exc, url):
+    """Describe the failure without exposing proxy credentials or raw URLs."""
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        detail = "Could not verify GitHub's HTTPS certificate. Check the PC's date/time and trusted certificates, including any VPN or security-software HTTPS inspection."
+    elif isinstance(reason, ssl.SSLError):
+        detail = "The secure connection to GitHub failed. Check VPN, proxy, or security-software HTTPS settings."
+    elif isinstance(reason, socket.gaierror):
+        detail = "Could not resolve GitHub's address. Check your internet connection and DNS settings."
+    elif isinstance(reason, TimeoutError):
+        detail = "The GitHub request timed out. Check your connection and try again."
+    elif isinstance(reason, PermissionError):
+        detail = "Windows blocked SeeSyst's connection to GitHub. Check this application's firewall or security-software permissions."
+    else:
+        # urllib honours environment and Windows proxy settings. Report a
+        # configured proxy, but never bypass it or print its address/password.
+        try:
+            parts = urlsplit(url)
+            proxied = bool(urllib.request.getproxies().get(parts.scheme)) and not urllib.request.proxy_bypass(parts.hostname)
+        except (OSError, ValueError):
+            proxied = False
+        if proxied:
+            detail = "Could not connect to GitHub through the configured proxy. Check the proxy's connection and authentication settings."
+        elif isinstance(reason, ConnectionRefusedError):
+            detail = "The connection to GitHub was refused. Check this application's firewall, VPN, or proxy settings."
+        elif isinstance(reason, (ConnectionResetError, ConnectionAbortedError)):
+            detail = "The connection to GitHub was interrupted. Check your connection, VPN, or security software and try again."
+        else:
+            detail = "Could not reach GitHub. Check your connection, VPN, proxy, or this application's firewall permissions and try again."
+    return detail + (" Update availability could not be checked." if url == LATEST_URL else
+                     " The update download could not be completed. The installed app was not changed.")
+
+
+def _read_response(response, size, url):
+    try:
+        return response.read(size)
+    except (urllib.error.URLError, OSError) as exc:
+        raise RuntimeError(_connection_message(exc, url)) from None
+
+
 def open_url(url, timeout=20):
     if not _allowed_url(url):
         raise ValueError("Updates must come from the configured GitHub repository over HTTPS.")
@@ -67,10 +109,15 @@ def open_url(url, timeout=20):
             exc.close()
             return None
         code = exc.code
+        rate_limited = code == 429 or (code == 403 and (exc.headers or {}).get("X-RateLimit-Remaining") == "0")
         exc.close()
+        if rate_limited:
+            raise RuntimeError("GitHub's update-check rate limit was reached. Try again later; update availability could not be checked.") from None
+        if code == 407:
+            raise RuntimeError("The configured proxy requires authentication before SeeSyst can reach GitHub. Update availability could not be checked.") from None
         raise RuntimeError(f"GitHub update request failed (HTTP {code}). Try again later.") from None
-    except (urllib.error.URLError, TimeoutError):
-        raise RuntimeError("Could not reach GitHub. Check your connection and try again later.") from None
+    except (urllib.error.URLError, OSError) as exc:
+        raise RuntimeError(_connection_message(exc, url)) from None
 
 
 def pe_architecture(path):
@@ -135,7 +182,7 @@ def check_latest(current_version=__version__, architecture="x64"):
     if response is None:
         return None
     with response:
-        body = response.read(2 * 1024 * 1024 + 1)
+        body = _read_response(response, 2 * 1024 * 1024 + 1, LATEST_URL)
     if len(body) > 2 * 1024 * 1024:
         raise ValueError("GitHub returned oversized release metadata.")
     return parse_release(json.loads(body.decode("utf-8")), current_version, architecture)
@@ -146,7 +193,7 @@ def download_release(release, directory, architecture, progress=None, cancelled=
     checksum = release.sha256
     if not checksum:
         with open_url(release.checksum_url) as response:
-            text = response.read(1025).decode("ascii").strip()
+            text = _read_response(response, 1025, release.checksum_url).decode("ascii").strip()
         fields = text.split()
         if len(text) > 1024 or len(fields) != 2 or not HEX_SHA256.fullmatch(fields[0]) or fields[1].lstrip("*") != release.asset_name:
             raise ValueError("The release checksum file is invalid.")
@@ -160,7 +207,7 @@ def download_release(release, directory, architecture, progress=None, cancelled=
             while True:
                 if cancelled and cancelled():
                     raise UpdateCancelled()
-                chunk = response.read(1024 * 1024)
+                chunk = _read_response(response, 1024 * 1024, release.asset_url)
                 if not chunk:
                     break
                 count += len(chunk)

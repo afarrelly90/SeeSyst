@@ -177,7 +177,7 @@ class UpdatePanel(QGroupBox):
                     (" Download it when ready; installation requires Install & restart." if self.packaged else
                      " This is a source checkout; use Git to update it, or download the packaged Windows app from GitHub releases."))
             else:
-                self.status.setText("No newer published stable release is available.")
+                self.status.setText(f"No newer published stable release is available. Installed version: {__version__}.")
         else:
             self.stage = Path(value)
             self.settings.setValue(self.STAGE_KEY, str(self.stage))

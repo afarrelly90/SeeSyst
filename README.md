@@ -1,6 +1,6 @@
 # SeeSyst
 
-Current version: **1.0.1**
+Current version: **1.0.2**
 
 SeeSyst is a desktop system monitoring and optimisation application for Windows, built with Python and PySide6 (PyQt).
 
@@ -97,28 +97,33 @@ Derived telemetry and findings are sent only when you run AI analysis. Cached re
 
 The updater accepts only newer stable versions with a matching Windows architecture. It verifies the published file size, SHA-256 checksum, and executable architecture before enabling installation. Downloads come from this repository's GitHub Release assets; a GitHub token or AI API key is not needed. These integrity checks trust the configured GitHub repository; they are not an independent publisher signature.
 
+An up-to-date app reports that no newer published stable release is available and shows its installed version. A failed connection means the update status could not be checked, even if you already have the latest version. Connection errors distinguish certificate validation, DNS, timeouts, proxy authentication, GitHub rate limits, and blocked or interrupted connections. The updater honours configured proxy settings and keeps HTTPS certificate verification enabled. See [Python's proxy handling](https://docs.python.org/3.12/library/urllib.request.html#urllib.request.getproxies) for how environment and Windows settings are used.
+
 The packaged application already requests administrator access for hardware monitoring. Updates are staged in an administrator-owned `%ProgramData%\SeeSystUpdater` directory, with protected permissions. A hidden Windows PowerShell helper waits for the running application to exit, replaces the executable, keeps a `.SeeSyst-*.previous` backup beside it, and restarts the app. Replacement/start failures are reported inline on the next launch, with rollback attempted when replacement or early startup fails. The updater does not replace monitoring databases, settings, or saved API keys. Confirmed old executable backups can be removed manually when no longer needed.
 
 Source checkouts can check release information but cannot replace the Python interpreter or run the installer. Update source checkouts through Git. The updater does not install on every commit or download temporary Actions artifacts: it follows published Releases only.
 
 ### Publishing an update
 
-1. Update `app/version.py` to the intended stable `X.Y.Z` version.
-2. Commit and push the reviewed changes to GitHub.
-3. Create and push the matching version tag, for example `git tag v1.0.1` followed by `git push origin v1.0.1` (after setting the version to `1.0.1`).
-4. The `Publish Windows release` workflow validates the version, runs tests, builds `SeeSyst-windows-x64.exe`, generates its `.sha256` file, uploads both to a draft Release, then publishes the completed Release.
+1. Set `__version__` in `app/version.py` to a new stable `X.Y.Z` version, for example `1.0.2`. Update the README's displayed version to match.
+2. Commit and push the reviewed changes to **main**, or merge a pull request containing the version bump into **main**.
+3. The `Publish Windows release` workflow reads `__version__`, runs tests, builds `SeeSyst-windows-x64.exe`, and generates its `.sha256` file. It automatically creates the matching `vX.Y.Z` tag at the tested commit and publishes the Release after both assets have uploaded.
 
-GitHub Actions must be enabled and the release job must be allowed to write repository contents. No AWS service or additional release token is required; the workflow uses the repository's built-in `GITHUB_TOKEN`. If no stable Release has been published yet, the app reports that no newer published stable release is available. The first updater-enabled build needs to be distributed once; subsequent tagged releases can be installed from within the app.
+No manual tag or Release creation is required. Only the value in `app/version.py` controls the release version; changing the README's version label alone does not publish an update. Changes to the release workflow or its helper also check for an unpublished application version, so installing this automation can publish the current version once. Already published versions are skipped, published assets are never overwritten, and older versions cannot become the latest stable release. Existing tags belonging to another commit require a new version number.
+
+For a failed or interrupted release, use **Actions > Publish Windows release > Run workflow** on **main**. A draft for the same commit can resume uploading; if the code changed after its version tag was created, bump the version before retrying. Manually pushed matching version tags are still supported.
+
+GitHub Actions must be enabled and the release job must be allowed to write repository contents. No AWS service or additional release token is required; the workflow uses the repository's built-in `GITHUB_TOKEN`. If no stable Release has been published yet, the app reports that no newer published stable release is available. The first updater-enabled build needs to be distributed once; subsequent version bumps can be installed from within the app.
 
 ### Testing an update
 
 After both stable Releases and their Windows assets have been published:
 
-1. Download `SeeSyst-windows-x64.exe` from Release **v1.0.0** and run it. This baseline already includes the updater.
-2. Open **Settings > Application updates** and confirm the installed version is **1.0.0**.
-3. Select **Check now**. The app should offer **1.0.1**, or a newer stable version if one has since been published. A README edit or source commit by itself does not trigger an update.
+1. Download `SeeSyst-windows-x64.exe` from an older published Release that includes the updater, for example **v1.0.1**, and run it.
+2. Open **Settings > Application updates** and confirm the installed version matches that older Release.
+3. Select **Check now**. The app should offer the newer published stable version, for example **1.0.2** once that Release is published. A README edit or source commit by itself does not trigger an update.
 4. Select **Download update**, wait for verification, then select **Install & restart**.
-5. After restarting, confirm the installed version is **1.0.1**. Checking again should report no newer stable release, provided **v1.0.1** is still the latest Release.
+5. After restarting, confirm the installed version matches the version offered. Checking again should report no newer stable release, provided another Release has not been published meanwhile.
 
 
 ## Development and verification
