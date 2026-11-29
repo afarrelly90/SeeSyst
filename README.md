@@ -89,6 +89,25 @@ Provider API formats: [Groq](https://console.groq.com/docs/openai), [OpenAI Chat
 
 Derived telemetry and findings are sent only when you run AI analysis. Cached results are separated by provider, model, range, metric focus, and display unit; older observations are identified. Local findings and reports continue to work without an API key or internet connection.
 
+## GitHub updates
+
+**Settings > Application updates** checks the public [SeeSyst releases](https://github.com/afarrelly90/SeeSyst/releases) feed. Packaged Windows builds can check daily in the background; this can be disabled. Checks and errors stay inside Settings and never open notification windows. Downloads and installation are separate actions: **Download update**, then **Install & restart**.
+
+The updater accepts only newer stable versions with a matching Windows architecture. It verifies the published file size, SHA-256 checksum, and executable architecture before enabling installation. Downloads come from this repository's GitHub Release assets; a GitHub token or AI API key is not needed. These integrity checks trust the configured GitHub repository; they are not an independent publisher signature.
+
+The packaged application already requests administrator access for hardware monitoring. Updates are staged in an administrator-owned `%ProgramData%\SeeSystUpdater` directory, with protected permissions. A hidden Windows PowerShell helper waits for the running application to exit, replaces the executable, keeps a `.SeeSyst-*.previous` backup beside it, and restarts the app. Replacement/start failures are reported inline on the next launch, with rollback attempted when replacement or early startup fails. The updater does not replace monitoring databases, settings, or saved API keys. Confirmed old executable backups can be removed manually when no longer needed.
+
+Source checkouts can check release information but cannot replace the Python interpreter or run the installer. Update source checkouts through Git. The updater does not install on every commit or download temporary Actions artifacts: it follows published Releases only.
+
+### Publishing an update
+
+1. Update `app/version.py` to the intended stable `X.Y.Z` version.
+2. Commit and push the reviewed changes to GitHub.
+3. Create and push the matching version tag, for example `git tag v1.0.1` followed by `git push origin v1.0.1` (after setting the version to `1.0.1`).
+4. The `Publish Windows release` workflow validates the version, runs tests, builds `SeeSyst-windows-x64.exe`, generates its `.sha256` file, uploads both to a draft Release, then publishes the completed Release.
+
+GitHub Actions must be enabled and the release job must be allowed to write repository contents. No AWS service or additional release token is required; the workflow uses the repository's built-in `GITHUB_TOKEN`. If no stable Release has been published yet, the app reports that no newer published stable release is available. The first updater-enabled build needs to be distributed once; subsequent tagged releases can be installed from within the app.
+
 ## Development and verification
 
 Run `python -m pytest --cov=app --cov-report=term-missing --cov-fail-under=80`. Application-flow tests isolate telemetry databases and settings from your actual monitoring data. Integration tests cover migration, transactional writes, retention, weighted statistics, background collection, filter changes, and stale AI responses.

@@ -82,6 +82,8 @@ class MainWindow(QMainWindow):
 
         if hasattr(self.settings_page, "ai_panel"):
             self.settings_page.ai_panel.configuration_changed.connect(self.analysis_page.on_ai_configuration_changed)
+        if hasattr(self.settings_page, "update_panel"):
+            self.settings_page.update_panel.restart_requested.connect(self.quit_application)
 
         if self.is_production:
             # system tray setup (only in production)

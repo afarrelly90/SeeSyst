@@ -12,6 +12,7 @@ from PySide6.QtGui import QIcon
 from app.main_window import MainWindow
 from app.services.settings_service import apply_theme, resolve_theme_name, saved_theme_mode
 from app.services.database_service import DatabaseOpenError
+from app.version import __version__
 from app.services.utilities import add_messageBox_sync
 import pyqtgraph as pg
 
@@ -32,6 +33,8 @@ def get_instance_lock():
 def main():
     pg.setConfigOptions(antialias=True)
     app = QApplication(sys.argv)
+    if hasattr(app, "setApplicationVersion"):
+        app.setApplicationVersion(__version__)
     startup_launch = "--startup" in sys.argv
 
     if getattr(sys, "frozen", False):

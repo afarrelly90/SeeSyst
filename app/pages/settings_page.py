@@ -1,5 +1,6 @@
 from PySide6.QtCore import QSettings
 from app.pages.ai_settings_panel import AISettingsPanel
+from app.pages.update_panel import UpdatePanel
 from app.services.utilities import show_inline_status
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox, QSizePolicy, QLabel
@@ -35,12 +36,15 @@ class SettingsPage:
         self.setup_settings_controls()
         self.ai_panel = AISettingsPanel(self.ui.settings_page)
         self.ui.verticalLayout_39.insertWidget(1, self.ai_panel)
+        self.update_panel = UpdatePanel(self.ui.settings_page, packaged=self.is_production)
+        self.ui.verticalLayout_39.insertWidget(1, self.update_panel)
         self.data_status = QLabel(self.ui.controls_frame)
         self.data_status.setWordWrap(True)
         self.ui.verticalLayout_37.addWidget(self.data_status)
 
     def shutdown(self):
         self.ai_panel.shutdown()
+        self.update_panel.shutdown()
 
     def setup_settings_controls(self):
         self.load_settings()
