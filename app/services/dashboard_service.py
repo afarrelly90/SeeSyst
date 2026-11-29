@@ -107,6 +107,8 @@ class DashboardService:
         return "Never"
 
     def get_health_status(self):
+        if not self.latest_stats:
+            return 0, "Collecting data"
         recent_avg, _ = self.compute_health_score(self.latest_stats)
 
         if self.stable_health_score is None:
@@ -198,7 +200,7 @@ class DashboardService:
 
     def compute_health_score(self, stats):
         if not stats:
-            return 100, "Excellent"
+            return 0, "Collecting data"
 
         score = 100.0
         cpu = stats.get("cpu")

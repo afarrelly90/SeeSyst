@@ -8,39 +8,54 @@ import psutil
 
 monitoring_backend_available = False
 
-# try loading NVML for GPU fan fallback
+# Native handles are initialized by the monitoring worker, never during import.
 gpu_nvml_available = False
-try:
-    import nvidia_ml_py as pynvml
-    pynvml.nvmlInit()
-    gpu_nvml_available = True
-except Exception:
-    gpu_nvml_available = False
+pynvml = None
+Computer = HardwareType = SensorType = computer = None
+_backend_initialized = False
 
-# load LibreHardwareMonitor DLL
-Computer = None
-HardwareType = None
-SensorType = None
-computer = None
-try:
-    import clr
 
-    dll_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib", "LibreHardwareMonitorLib.dll"))
-    clr.AddReference(dll_path)
+def initialize_hardware():
+    global _backend_initialized, computer, Computer, HardwareType, SensorType
+    global monitoring_backend_available, gpu_nvml_available, pynvml
+    if _backend_initialized or computer is not None:
+        return
+    _backend_initialized = True
+    try:
+        import pynvml as nvml
+        nvml.nvmlInit()
+        pynvml = nvml
+        gpu_nvml_available = True
+    except Exception:
+        gpu_nvml_available = False
+    try:
+        import clr
+        dll_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib", "LibreHardwareMonitorLib.dll"))
+        clr.AddReference(dll_path)
+        from LibreHardwareMonitor.Hardware import Computer as LhmComputer, HardwareType as LhmHardwareType, SensorType as LhmSensorType
+        Computer, HardwareType, SensorType = LhmComputer, LhmHardwareType, LhmSensorType
+        computer = Computer()
+        computer.IsCpuEnabled = True
+        computer.IsGpuEnabled = True
+        computer.IsMemoryEnabled = True
+        computer.IsMotherboardEnabled = True
+        computer.IsStorageEnabled = True
+        computer.Open()
+        monitoring_backend_available = True
+    except Exception:
+        monitoring_backend_available = False
 
-    # use LibreHardwareMonitor namespaces
-    from LibreHardwareMonitor.Hardware import Computer, HardwareType, SensorType
 
-    computer = Computer()
-    computer.IsCpuEnabled = True
-    computer.IsGpuEnabled = True
-    computer.IsMemoryEnabled = True
-    computer.IsMotherboardEnabled = True
-    computer.IsStorageEnabled = True
-    computer.Open()
-    monitoring_backend_available = True
-except Exception:
-    monitoring_backend_available = False
+def close_hardware():
+    global computer, _backend_initialized, monitoring_backend_available, gpu_nvml_available
+    if computer is not None:
+        computer.Close()
+        computer = None
+    if gpu_nvml_available and pynvml is not None:
+        pynvml.nvmlShutdown()
+    monitoring_backend_available = gpu_nvml_available = False
+    _backend_initialized = False
+
 
 # helpers
 def update_hardware():
@@ -52,6 +67,7 @@ def update_hardware():
             sub.Update()
 
 def get_sensors():
+    initialize_hardware()
     if computer is None:
         return []
     update_hardware()
@@ -67,7 +83,7 @@ def get_sensors():
 def is_valid_value(value, allow_zero=True):
     if value is None or not isinstance(value, (int, float)):
         return False
-    if isinstance(value, float) and math.isnan(value):
+    if isinstance(value, float) and not math.isfinite(value):
         return False
     if not allow_zero and value <= 0:
         return False
@@ -127,7 +143,7 @@ def get_disk_io(io_stats, previous_snapshot, now_ts):
     write_delta = max(current["write_bytes"] - previous_snapshot["write_bytes"], 0)
     busy_delta = max(current["busy_time"] - previous_snapshot["busy_time"], 0)
 
-    active_time = min((busy_delta / (elapsed * 1000.0)) * 100.0, 100.0)
+    active_time = min((busy_delta / (elapsed * 1000.0)) * 100.0, 100.0) if hasattr(io_stats, "busy_time") else None
     return {
         "disk_read_bps": read_delta / elapsed,
         "disk_write_bps": write_delta / elapsed,
@@ -367,7 +383,7 @@ def get_system_stats(previousdisk_io_snapshot=None):
     disk_activity_stats, disk_io_snapshot = get_disk_io(
         io_stats,
         previousdisk_io_snapshot,
-        time.time(),
+        time.monotonic(),
     )
 
     cpu_name = get_cpu_name()
@@ -391,8 +407,7 @@ def get_system_stats(previousdisk_io_snapshot=None):
     gpu_fan_max = get_gpu_fan_max_rpm(sensors)
 
     gpu_fan = get_gpu_fan_lhm(sensors)
-    if gpu_fan is None:
-        gpu_fan = get_gpu_fan_nvml()
+    gpu_fan_percent = get_gpu_fan_nvml() if gpu_fan is None else None
 
     def round_1_decimal(value):
         if not is_valid_value(value, allow_zero=True):
@@ -415,6 +430,7 @@ def get_system_stats(previousdisk_io_snapshot=None):
         "gpu_max_clock": round_1_decimal(gpu_max_clock),
         "gpu_fan_max": round_1_decimal(gpu_fan_max),
         "gpu_fan": round_1_decimal(gpu_fan),
+        "gpu_fan_percent": round_1_decimal(gpu_fan_percent),
         "gpu_memory_usage": round_1_decimal(gpu_memory_usage),
         "ram": round_1_decimal(memory_stats["ram_percent"]),
         "disk": round_1_decimal(disk_usage_stats["disk_percent"]),

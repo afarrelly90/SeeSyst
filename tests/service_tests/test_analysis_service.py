@@ -42,8 +42,8 @@ def test_recommendation_rows_include_thermal_risk_for_fahrenheit_data():
     service = AnalysisService(DummyMonitoringService(unit="F"))
     series = {
         "points": [
-        {"cpu_temp": 180.0, "ram_usage": 40.0, "disk_usage": 50.0},
-        {"cpu_temp": 181.0, "ram_usage": 42.0, "disk_usage": 50.2},]
+        {"cpu_temp": 190.0, "ram_usage": 40.0, "disk_usage": 50.0},
+        {"cpu_temp": 191.0, "ram_usage": 42.0, "disk_usage": 50.2},]
     }
 
     rows = service.recommendation_rows(series)
@@ -211,14 +211,14 @@ def test_to_celsius_converts_only_when_unit_is_fahrenheit():
 
 def test_summary_labels_and_analysis_rules_cover_threshold_paths(monkeypatch):
     service = AnalysisService(DummyMonitoringService(unit="C"))
-    series = {"points": [{"cpu_temp": 82.0, "gpu_temp": 79.0, "ram_usage": 86.0, "disk_usage": 10.0}, {"cpu_temp": 84.0, "gpu_temp": 81.0, "ram_usage": 88.0, "disk_usage": 12.5}]}
+    series = {"points": [{"cpu_temp": 88.0, "gpu_temp": 89.0, "ram_usage": 86.0, "disk_usage": 10.0}, {"cpu_temp": 90.0, "gpu_temp": 91.0, "ram_usage": 88.0, "disk_usage": 12.5}]}
 
     labels = service.summary_labels(series)
     rules = service.analysis_rules(series)
 
     assert "Average CPU Temperature" in labels["cpu"]
     assert "Average GPU Temperature" in labels["cpu"]
-    assert labels["disk"].startswith("Average Disk Usage: up")
+    assert labels["disk"].startswith("Disk usage change: up")
     assert any("cpu temperature" in rule.lower() for rule in rules)
     assert any("gpu temperature" in rule.lower() for rule in rules)
     assert any("ram usage" in rule.lower() for rule in rules)
@@ -273,13 +273,6 @@ def test_plot_points_for_6m_includes_year_in_label():
     assert any("2025" in row["x_label"] or "2026" in row["x_label"] for row in plotted)
 
 
-def test_parse_response_handles_dict_nested_and_raw_text():
-    service = AnalysisService(DummyMonitoringService())
-    assert service.parse_response('{"analysis":"ok"}') == "ok"
-    assert service.parse_response('{"body":"{\\"analysis\\":\\"nested\\"}"}') == "nested"
-    assert service.parse_response('{"body":{"analysis":"dict-body"}}') == "dict-body"
-    assert service.parse_response("not-json") == "not-json"
-    assert service.parse_response('{"x":1}') == ""
 
 
 def test_convert_temps_in_text_respects_user_unit():
@@ -291,51 +284,6 @@ def test_convert_temps_in_text_respects_user_unit():
     assert "85°C" in c_service.convert_temps_in_text("CPU at 85°C")
 
 
-def test_run_ai_success_and_error_paths(monkeypatch):
-    service = AnalysisService(DummyMonitoringService())
-
-    class FakeResponse:
-        def __init__(self, body):
-            self.body = body
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-        def read(self):
-            return self.body.encode("utf-8")
-
-    monkeypatch.setattr(analysis_mod.urllib.request, "urlopen", lambda req, timeout=30: FakeResponse('{"analysis":"hello"}'))
-    assert service.run_ai("https://example.test", {"x": 1}) == "hello"
-
-    class FakeHTTPError(analysis_mod.urllib.error.HTTPError):
-        def __init__(self):
-            super().__init__(url="u", code=500, msg="bad", hdrs=None, fp=None)
-
-        def read(self):
-            return b"server exploded"
-
-    def raise_http(_req, timeout=30):
-        raise FakeHTTPError()
-
-    monkeypatch.setattr(analysis_mod.urllib.request, "urlopen", raise_http)
-    try:
-        service.run_ai("https://example.test", {"x": 1})
-        assert False, "expected RuntimeError"
-    except RuntimeError as exc:
-        assert "HTTP 500" in str(exc)
-
-    def raise_url(_req, timeout=30):
-        raise analysis_mod.urllib.error.URLError("offline")
-
-    monkeypatch.setattr(analysis_mod.urllib.request, "urlopen", raise_url)
-    try:
-        service.run_ai("https://example.test", {"x": 1})
-        assert False, "expected RuntimeError"
-    except RuntimeError as exc:
-        assert "Could not get an AI response" in str(exc)
 
 
 def test_ai_export_text_returns_fallback_for_non_string():
@@ -445,26 +393,11 @@ def test_export_pdf_report_skips_history_when_disabled(monkeypatch):
     assert captured["save_calls"] == 0
 
 
-def test_run_ai_timeout_error_message(monkeypatch):
+
+
+def test_metric_list_fallbacks():
     service = AnalysisService(DummyMonitoringService())
 
-    def raise_timeout(_req, timeout=30):
-        raise analysis_mod.urllib.error.URLError("timed out")
-
-    monkeypatch.setattr(analysis_mod.urllib.request, "urlopen", raise_timeout)
-
-    try:
-        service.run_ai("https://example.test", {"x": 1})
-        assert False, "expected RuntimeError"
-    except RuntimeError as exc:
-        assert "request timed out" in str(exc).lower()
-
-
-def test_ai_cooldown_hours_and_metric_list_fallbacks():
-    service = AnalysisService(DummyMonitoringService())
-
-    assert service.ai_cooldown_hours("Last 7 days") == analysis_mod.AI_COOLDOWN_HOURS_BY_RANGE["7d"]
-    assert service.ai_cooldown_hours("Unknown range") == analysis_mod.AI_COOLDOWN_HOURS_BY_RANGE["7d"]
     assert service.metric_list("unexpected") == [
         "cpu_temp",
         "gpu_temp",
@@ -479,17 +412,17 @@ def test_summary_labels_cover_collecting_baseline_downward_and_stable_disk_text(
     service = AnalysisService(DummyMonitoringService())
 
     baseline = service.summary_labels({"points": [{"disk_usage": 40.0}]})
-    assert baseline["disk"] == "Average Disk Usage: collecting baseline"
+    assert baseline["disk"] == "Disk usage change: collecting baseline"
 
     downward = service.summary_labels(
         {"points": [{"disk_usage": 55.0}, {"disk_usage": 50.0}]}
     )
-    assert downward["disk"] == "Average Disk Usage: down 5.0%"
+    assert downward["disk"] == "Disk usage change: down 5.0 percentage points"
 
     stable = service.summary_labels(
         {"points": [{"disk_usage": 50.0}, {"disk_usage": 50.2}]}
     )
-    assert stable["disk"] == "Average Disk Usage: stable"
+    assert stable["disk"] == "Disk usage change: stable"
 
 
 def test_recommendation_rows_add_anomaly_entries_and_stable_fallback():
@@ -557,31 +490,16 @@ def test_recommendation_rows_add_gpu_thermal_advisory_without_escalating_to_anom
     assert not any(row[0] == "GPU Thermal Anomaly" for row in rows)
 
 
-def test_range_points_merges_daily_and_recent_rows(monkeypatch):
+def test_range_points_reads_weighted_hourly_summaries(monkeypatch):
+    from app.services.telemetry_statistics import add_sample
     service = AnalysisService(DummyMonitoringService(unit="F"))
-    now = analysis_mod.datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
-    recent_day = now.strftime("%Y-%m-%d")
-    older_day = (now - analysis_mod.timedelta(days=1)).strftime("%Y-%m-%d")
-    old_outside_range = (now - analysis_mod.timedelta(days=40)).strftime("%Y-%m-%d")
-
-    monkeypatch.setattr(
-        analysis_mod,
-        "get_daily_averages",
-        lambda: [
-            (old_outside_range, 10, 20, 30, 40, None, None, 50, 60),
-            (older_day, 21, 31, 41, 51, None, None, 61, 71),
-        ],
-    )
-    monkeypatch.setattr(
-        analysis_mod,
-        "get_recent_stats",
-        lambda hours: [
-            (1, now.isoformat(sep=" "), 22, 32, None, 42, 52, None, 62, 72),
-        ],
-    )
-
+    now = analysis_mod.datetime.now().replace(minute=0, second=0, microsecond=0)
+    first = add_sample({}, int(now.timestamp()) - 3600, {"cpu_usage": 21, "cpu_temp": 31})
+    second = add_sample({}, int(now.timestamp()), {"cpu_usage": 22, "gpu_temp": 52})
+    monkeypatch.setattr(analysis_mod, "read_analysis_buckets", lambda start, end, **kwargs: [
+        {"ts": now - analysis_mod.timedelta(hours=1), "summary": first}, {"ts": now, "summary": second}])
+    monkeypatch.setattr(analysis_mod, "read_legacy_daily_points", lambda *_: [])
     points = service.range_points("7d")
-
     assert len(points) == 2
     assert points[0]["cpu_usage"] == 21
     assert points[1]["cpu_usage"] == 22
@@ -619,28 +537,6 @@ def test_series_info_and_ai_payload_handle_sparse_points():
     assert payload["averages"]["cpu_temp"] == 30.0
 
 
-def test_parse_response_and_run_ai_raise_when_analysis_missing(monkeypatch):
-    service = AnalysisService(DummyMonitoringService())
-
-    assert service.parse_response('{"body":"not-json"}') == ""
-
-    class FakeResponse:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-        def read(self):
-            return b'{"body":"not-json"}'
-
-    monkeypatch.setattr(analysis_mod.urllib.request, "urlopen", lambda req, timeout=60: FakeResponse())
-
-    try:
-        service.run_ai("https://example.test", {"x": 1})
-        assert False, "expected RuntimeError"
-    except RuntimeError as exc:
-        assert "did not include an analysis field" in str(exc)
 
 
 def test_split_sections_supports_inline_alias_headers_and_format_defaults():
@@ -666,3 +562,18 @@ def test_format_ai_analysis_rejects_non_string_input():
     assert service.format_ai_analysis({"summary": "bad"}) == "Invalid analysis data format."
 
 
+
+
+def test_run_ai_delegates_to_direct_provider(monkeypatch):
+    config = analysis_mod.ai.AIConfig("groq", "test-model")
+    monkeypatch.setattr(analysis_mod.ai, "load_config", lambda: config)
+    monkeypatch.setattr(analysis_mod.ai, "get_api_key", lambda _config: "test-key")
+    captured = {}
+    def analyse(selected, key, payload, timeout):
+        captured.update(config=selected, key=key, payload=payload, timeout=timeout)
+        return "SUMMARY: Test result"
+    monkeypatch.setattr(analysis_mod.ai, "analyse", analyse)
+    assert AnalysisService(DummyMonitoringService()).run_ai({"cpu": 20}) == "SUMMARY: Test result"
+    assert captured["config"] == config
+    assert captured["key"] == "test-key"
+    assert captured["payload"] == {"cpu": 20}

@@ -1,6 +1,7 @@
 from datetime import datetime
 import os
 import types
+import pytest
 
 from app.services import database_service
 
@@ -172,15 +173,13 @@ def test_finalize_old_stats_runs_retention_cleanup_queries(monkeypatch):
 
     assert conn.committed is True
     assert conn.closed is True
-    assert len(conn.executions) == 6
+    assert len(conn.executions) == 7
     assert "INSERT OR IGNORE INTO daily_stats" in conn.executions[0][0]
     assert conn.executions[0][1] == (111,)
     assert "DELETE FROM stats" in conn.executions[1][0]
     assert conn.executions[1][1] == (111,)
-    assert conn.executions[2][1] == ("2026-03-15",)
-    assert conn.executions[3][1] == ("333",)
-    assert conn.executions[4][1] == ("333",)
-    assert conn.executions[5][1] == ("333",)
+    assert conn.executions[3][1] == ("2026-03-15",)
+    assert all(params == ("333",) for _sql, params in conn.executions[4:7])
 
 
 def test_save_alert_history_defaults_and_returns_rowid(monkeypatch):
@@ -261,7 +260,7 @@ def test_get_db_key_creates_and_writes_new_key(monkeypatch, tmp_path):
     assert key_file.read_bytes() == b"wrapped-\x11\x11"
 
 
-def test_connect_sqlcipher_rebuilds_db_when_master_query_fails(monkeypatch):
+def test_connect_sqlcipher_preserves_database_when_master_query_fails(monkeypatch):
     class BrokenConn(DummyConn):
         def execute(self, sql, params=None):
             self.executions.append((sql, params))
@@ -287,14 +286,12 @@ def test_connect_sqlcipher_rebuilds_db_when_master_query_fails(monkeypatch):
     monkeypatch.setattr(database_service.os, "rename", lambda src, dst: renamed.append((src, dst)))
     monkeypatch.setitem(__import__("sys").modules, "sqlcipher3", fake_sqlcipher)
 
-    conn = database_service.connect_sqlCipher()
-
-    assert conn is second
+    with pytest.raises(RuntimeError, match="bad key"):
+        database_service.connect_sqlCipher()
     assert first.closed is True
-    assert removed == ["C:/tmp/system_stats.db.bak"]
-    assert renamed == [("C:/tmp/system_stats.db", "C:/tmp/system_stats.db.bak")]
-    assert any("PRAGMA key" in sql for sql, _ in first.executions)
-    assert any("PRAGMA key" in sql for sql, _ in second.executions)
+    assert removed == []
+    assert renamed == []
+    assert len(connections) == 1
 
 
 def test_init_db_creates_schema_and_indexes(monkeypatch):
@@ -337,6 +334,8 @@ def test_clear_all_data_deletes_tables_and_commits(monkeypatch):
     assert conn.committed is True
     assert conn.closed is True
     assert [sql for sql, _ in conn.executions] == [
+        "DELETE FROM telemetry_rollups",
+        "DELETE FROM telemetry_metadata",
         "DELETE FROM stats",
         "DELETE FROM daily_stats",
         "DELETE FROM cleanup_history",

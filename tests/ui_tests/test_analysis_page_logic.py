@@ -169,6 +169,12 @@ class DummyPlotWidget:
         self.axes = {"left": DummyAxis(), "bottom": DummyAxis()}
         self.curves = []
 
+    def setMinimumHeight(self, *_args):
+        pass
+
+    def setYRange(self, *_args, **_kwargs):
+        pass
+
     def showGrid(self, *_args, **_kwargs):
         pass
 
@@ -261,7 +267,6 @@ class DummyCheckbox:
 
 
 class DummyAnalysisService:
-    AI_LAMBDA_URL = "https://example.invalid"
 
     def __init__(self):
         self.run_ai_error = None
@@ -282,10 +287,10 @@ class DummyAnalysisService:
     def ai_payload(self, _series, _range_text, _metric_text):
         return {"payload": True}
 
-    def run_ai(self, endpoint_url, telemetry_payload):
+    def run_ai(self, telemetry_payload, config=None, api_key=None):
         if self.run_ai_error is not None:
             raise self.run_ai_error
-        assert endpoint_url
+        assert config
         assert telemetry_payload
         return "AI output"
 
@@ -301,8 +306,7 @@ def make_page():
     page.settings = DummySettings()
     page.analysis_service = DummyAnalysisService()
     page.ai_cache_key = "analysis/ai_cache_by_range"
-    page.AI_COOLDOWN_HOURS = 1
-    page.ai_endpoint = "https://example.invalid"
+    page.ai_configuration_error = lambda: ""
     page.last_ai_analysis_text = ""
     page.analysis_has_enough_data = True
     page.ai_in_progress = False
@@ -362,6 +366,7 @@ def test_clear_ai_cache_removes_cache_and_refreshes_current_range(monkeypatch):
     page = make_page()
     page.settings.values[page.ai_cache_key] = json.dumps({"last_7_days": {"analysis": "cached"}})
     page.last_ai_analysis_text = "cached"
+    page.settings.values["analysis/ai_cache_v2"] = "old relay report"
 
     refreshed = {"range": None}
     monkeypatch.setattr(page, "load_ai_for_range", lambda range_text: refreshed.__setitem__("range", range_text))
@@ -369,6 +374,8 @@ def test_clear_ai_cache_removes_cache_and_refreshes_current_range(monkeypatch):
     page.clear_ai_cache()
 
     assert page.ai_cache_key not in page.settings.values
+    assert "analysis/ai_cache_v2" not in page.settings.values
+    assert "analysis/ai_cache_by_range" not in page.settings.values
     assert page.settings.synced is True
     assert page.last_ai_analysis_text == ""
     assert refreshed["range"] == "Last 7 days"
@@ -383,7 +390,6 @@ def test_update_ai_button_state_for_not_enough_data_and_ready(monkeypatch):
     assert page.ui.run_ai_analysis_button.text == "Not enough data"
 
     page.analysis_has_enough_data = True
-    monkeypatch.setattr(page, "cooldown_remaining", lambda _range: timedelta(0))
     page.update_ai_button_state("Last 7 days")
     assert page.ui.run_ai_analysis_button.enabled is True
     assert page.ui.run_ai_analysis_button.text == "Run AI Analysis"
@@ -403,19 +409,14 @@ def test_update_export_button_state_for_not_enough_data_and_ready():
     assert page.ui.export_report_button.tooltip == ""
 
 
-def test_update_ai_button_state_clears_cooldown_status_when_ready(monkeypatch):
+def test_update_ai_button_explains_missing_configuration(monkeypatch):
     page = make_page()
     page.analysis_has_enough_data = True
-    page.ui.ai_analysis_status_value.setText("Cooldown - 1 minute left")
-
-    monkeypatch.setattr(page, "cooldown_remaining", lambda _range: timedelta(0))
-
+    page.ai_configuration_error = lambda: "Add an API key in Settings."
     page.update_ai_button_state("Last 7 days")
-
-    assert page.ui.run_ai_analysis_button.enabled is True
-    assert page.ui.run_ai_analysis_button.text == "Run AI Analysis"
-    assert page.ui.run_ai_analysis_button.tooltip == ""
-    assert page.ui.ai_analysis_status_value.text() == "Ready"
+    assert page.ui.run_ai_analysis_button.enabled is False
+    assert "Configure AI" in page.ui.run_ai_analysis_button.text
+    assert "API key" in page.ui.run_ai_analysis_button.tooltip
 
 
 def test_update_ai_button_state_while_ai_running_stays_disabled(monkeypatch):
@@ -423,7 +424,6 @@ def test_update_ai_button_state_while_ai_running_stays_disabled(monkeypatch):
 
     page.analysis_has_enough_data = True
     page.ai_in_progress = True
-    monkeypatch.setattr(page, "cooldown_remaining", lambda _range: timedelta(0))
 
     page.update_ai_button_state("Last 7 days")
 
@@ -433,7 +433,7 @@ def test_update_ai_button_state_while_ai_running_stays_disabled(monkeypatch):
 
 def test_load_ai_for_range_with_cache_sets_sections_and_status(monkeypatch):
     page = make_page()
-    cache_payload = {"last_7_days": {"analysis": "cached text", "created_at": "2026-01-01T00:00:00"}}
+    cache_payload = {page.cache_slot("Last 7 days"): {"analysis": "cached text", "created_at": "2026-01-01T00:00:00"}}
     page.settings.values[page.ai_cache_key] = json.dumps(cache_payload)
 
     status = {"value": None}
@@ -448,21 +448,13 @@ def test_load_ai_for_range_with_cache_sets_sections_and_status(monkeypatch):
     assert status["value"] == "Loaded"
 
 
-def test_ai_confirmation_message_mentions_cooldown():
+def test_ai_confirmation_message_names_destination_and_usage():
     page = make_page()
-
     message = page.ai_confirmation_message("Last 7 days", "All Metrics")
-
     assert "Run AI analysis for Last 7 days / All Metrics?" in message
-    assert "1 hour" in message
-    assert "before running AI analysis for this period again" in message
-
-
-def test_format_duration_uses_days_for_long_durations():
-    page = make_page()
-
-    assert page.format_duration(timedelta(days=2, hours=3, minutes=15)) == "2 days 3 hours 15 minutes"
-    assert page.format_duration(timedelta(days=1)) == "1 day"
+    assert "api.groq.com" in message
+    assert "provider charges" in message
+    assert "No SeeSyst relay" in message
 
 
 def test_run_ai_analysis_confirmation_cancel_does_not_launch(monkeypatch):
@@ -508,15 +500,14 @@ def test_run_ai_analysis_success_updates_cache_and_status(monkeypatch):
 
     status = {"value": None}
     monkeypatch.setattr(page, "set_ai_status", lambda s: status.__setitem__("value", s))
-    monkeypatch.setattr(page, "cooldown_remaining", lambda _r: timedelta(0))
     monkeypatch.setattr(page, "confirm_ai_analysis", lambda *_args, **_kwargs: True)
 
     page.run_ai_analysis()
 
     assert page.last_ai_analysis_text == "AI output"
-    assert status["value"] == "Complete"
+    assert status["value"] == "Loaded"
     cached = page.ai_cache()
-    assert page.range_slot("Last 7 days") in cached
+    assert page.cache_slot("Last 7 days") in cached
 
 
 def test_run_ai_analysis_failure_sets_failed_status(monkeypatch):
@@ -525,7 +516,6 @@ def test_run_ai_analysis_failure_sets_failed_status(monkeypatch):
 
     status = {"value": None}
     monkeypatch.setattr(page, "set_ai_status", lambda s: status.__setitem__("value", s))
-    monkeypatch.setattr(page, "cooldown_remaining", lambda _r: timedelta(0))
     monkeypatch.setattr(page, "confirm_ai_analysis", lambda *_args, **_kwargs: True)
 
     page.run_ai_analysis()

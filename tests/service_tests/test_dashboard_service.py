@@ -80,12 +80,12 @@ def test_status_from_score_boundaries():
     assert service.status_from_score(39) == "Critical"
 
 
-def test_compute_health_score_empty_stats_is_perfect():
+def test_compute_health_score_empty_stats_is_unavailable():
     service = make_service()
     score, status = service.compute_health_score({})
 
-    assert score == 100
-    assert status == "Excellent"
+    assert score == 0
+    assert status == "Collecting data"
 
 
 def test_compute_health_score_high_load_is_poor_or_worse():

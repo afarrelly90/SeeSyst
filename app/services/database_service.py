@@ -6,15 +6,21 @@ import ctypes
 import ctypes.wintypes
 from datetime import datetime, timedelta
 from platformdirs import user_data_dir
+from app.services.telemetry_statistics import EXTRA_COLUMNS
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))  # app/services
 PROJECT_ROOT = os.path.abspath(os.path.join(BASE_DIR, "..", ".."))
 
-# one retention settings for all tables, defaults to 365 but can be overriden
+# Historical summaries and events are retained independently of raw observations.
 try:
     RETENTION_DAYS = max(1, int(os.environ.get("SEESYST_RETENTION_DAYS", "365")))
 except (TypeError, ValueError):
     RETENTION_DAYS = 365
+
+try:
+    RAW_RETENTION_DAYS = max(1, int(os.environ.get("SEESYST_RAW_RETENTION_DAYS", "7")))
+except (TypeError, ValueError):
+    RAW_RETENTION_DAYS = 7
 
 
 APP_NAME = "SeeSyst"
@@ -78,22 +84,24 @@ def get_db_key():
     return raw.hex()
 
 
+class DatabaseOpenError(RuntimeError):
+    """An encrypted database could not be opened; no recovery mutation occurred."""
+
+
 def connect_sqlCipher():
     import sqlcipher3
-    conn = sqlcipher3.connect(DB_FILE)
-    key = get_db_key()
-    conn.execute(f"PRAGMA key=\"x'{key}'\"") # set the encryption key for this connection, using hex() to convert raw bytes to hex string for sqlcipher
+    conn = None
     try:
-        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
-    except Exception:
-        conn.close()
-
-        bak = DB_FILE + ".bak"
-        if os.path.exists(bak):
-            os.remove(bak)
-        os.rename(DB_FILE, bak)
         conn = sqlcipher3.connect(DB_FILE)
-        conn.execute(f"PRAGMA key=\"x'{key}'\"") # set the encryption key for the new connection
+        key = get_db_key()
+        conn.execute(f"PRAGMA key=\"x'{key}'\"")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+    except Exception as exc:
+        if conn is not None:
+            conn.close()
+        # Never rename or overwrite a user's database on an ambiguous open error.
+        raise DatabaseOpenError(f"Could not open the encrypted telemetry database: {exc}") from exc
     return conn
 
 
@@ -120,9 +128,10 @@ def migrate_db(conn):
 
 
 # schema setup and data access functions
-def init_db():
-    conn = connect_sqlCipher()
+def init_db(connection=None):
+    conn = connection if connection is not None else connect_sqlCipher()
     try:
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS stats (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -196,9 +205,16 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS idx_analysis_report_history_ts ON analysis_report_history (timestamp)"
         )
         migrate_db(conn)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(stats)").fetchall()}
+        for column in EXTRA_COLUMNS:
+            if column not in columns:
+                conn.execute(f"ALTER TABLE stats ADD COLUMN {column} REAL")
+        conn.execute("CREATE TABLE IF NOT EXISTS telemetry_rollups (bucket INTEGER PRIMARY KEY, summary TEXT NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS telemetry_metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
         conn.commit()
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
 
 
 # helpers
@@ -217,10 +233,10 @@ def convert_to_epoch(ts):
 
 def day_range(dt):
     start = int(dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
-    return start, start + 86400 # 24*3600 seconds in a day
+    return start, int((dt.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).timestamp())
 
 
-def save_stat_entry(stats):
+def save_stat_entry(stats, connection=None):
     to_save = {
         "timestamp":  convert_to_epoch(stats.get("timestamp")),
         "cpu_usage":  stats.get("cpu"),
@@ -232,27 +248,25 @@ def save_stat_entry(stats):
         "ram_usage":  stats.get("ram"),
         "disk_usage": stats.get("disk"),
     }
-    conn = connect_sqlCipher()
+    to_save.update({column: stats.get(column) for column in EXTRA_COLUMNS})
+    conn = connection if connection is not None else connect_sqlCipher()
     try:
-        conn.execute("""
-            INSERT INTO stats (
-                timestamp, cpu_usage, cpu_temp, cpu_fan,
-                gpu_usage, gpu_temp, gpu_fan, ram_usage, disk_usage
-            ) VALUES (
-                :timestamp, :cpu_usage, :cpu_temp, :cpu_fan,
-                :gpu_usage, :gpu_temp, :gpu_fan, :ram_usage, :disk_usage
-            )
-        """, to_save)
-        conn.commit()
+        columns = ", ".join(to_save)
+        placeholders = ", ".join(":" + column for column in to_save)
+        cursor = conn.execute(f"INSERT INTO stats ({columns}) VALUES ({placeholders})", to_save)
+        if connection is None:
+            conn.commit()
+        return cursor.lastrowid
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
 
 
 def get_all_stats():
     conn = connect_sqlCipher()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM stats ORDER BY timestamp")
+        cursor.execute("SELECT id, timestamp, cpu_usage, cpu_temp, cpu_fan, gpu_usage, gpu_temp, gpu_fan, ram_usage, disk_usage FROM stats ORDER BY timestamp")
         return cursor.fetchall()
     finally:
         conn.close()
@@ -266,7 +280,7 @@ def get_recent_stats(hours=24):
     try:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT * FROM stats WHERE timestamp >= ? ORDER BY timestamp",
+            "SELECT id, timestamp, cpu_usage, cpu_temp, cpu_fan, gpu_usage, gpu_temp, gpu_fan, ram_usage, disk_usage FROM stats WHERE timestamp >= ? ORDER BY timestamp",
             (start_epoch,),
         )
         return cursor.fetchall()
@@ -314,13 +328,13 @@ def get_daily_averages():
         conn.close()
 
 
-def finalize_old_stats():
-    cutoff, _ = day_range(datetime.now() - timedelta(days=RETENTION_DAYS))
+def finalize_old_stats(connection=None):
+    cutoff, _ = day_range(datetime.now() - timedelta(days=min(RAW_RETENTION_DAYS, RETENTION_DAYS)))
     now = datetime.now()
     daily_cutoff = (now - timedelta(days=RETENTION_DAYS)).strftime("%Y-%m-%d")
     cleanup_alert_cutoff = str(convert_to_epoch(now - timedelta(days=RETENTION_DAYS)))
 
-    conn = connect_sqlCipher()
+    conn = connection if connection is not None else connect_sqlCipher()
     try:
         # Summarise any past days not yet represented in daily_stats
         conn.execute("""
@@ -341,6 +355,8 @@ def finalize_old_stats():
         # delete the old summarised raw rows
         conn.execute("DELETE FROM stats WHERE timestamp < ?", (cutoff,))
 
+        conn.execute("DELETE FROM telemetry_rollups WHERE bucket < ?", (int((now - timedelta(days=RETENTION_DAYS)).timestamp()) // 3600 * 3600,))
+
         # apply retention to other tables
         conn.execute("DELETE FROM daily_stats WHERE date < ?", (daily_cutoff,))
         conn.execute("DELETE FROM cleanup_history WHERE timestamp < ?", (cleanup_alert_cutoff,))
@@ -348,7 +364,8 @@ def finalize_old_stats():
         conn.execute("DELETE FROM analysis_report_history WHERE timestamp < ?", (cleanup_alert_cutoff,))
         conn.commit()
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
 
 
 # cleanup data
@@ -516,6 +533,7 @@ def has_saved_data():
             SELECT (
                 (SELECT COUNT(*) FROM stats) +
                 (SELECT COUNT(*) FROM daily_stats) +
+                (SELECT COUNT(*) FROM telemetry_rollups) +
                 (SELECT COUNT(*) FROM cleanup_history) +
                 (SELECT COUNT(*) FROM alert_history) +
                 (SELECT COUNT(*) FROM analysis_report_history)
@@ -529,9 +547,11 @@ def has_saved_data():
         conn.close()
 
 
-def clear_all_data(): # use with extreme caution, will delete all historical data and stats
-    conn = connect_sqlCipher()
+def clear_all_data(connection=None):
+    conn = connection if connection is not None else connect_sqlCipher()
     try:
+        conn.execute("DELETE FROM telemetry_rollups")
+        conn.execute("DELETE FROM telemetry_metadata")
         conn.execute("DELETE FROM stats")
         conn.execute("DELETE FROM daily_stats")
         conn.execute("DELETE FROM cleanup_history")
@@ -539,4 +559,5 @@ def clear_all_data(): # use with extreme caution, will delete all historical dat
         conn.execute("DELETE FROM analysis_report_history")
         conn.commit()
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()

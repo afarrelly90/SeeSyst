@@ -11,6 +11,7 @@ from PySide6.QtGui import QIcon
 
 from app.main_window import MainWindow
 from app.services.settings_service import apply_theme, resolve_theme_name, saved_theme_mode
+from app.services.database_service import DatabaseOpenError
 from app.services.utilities import add_messageBox_sync
 import pyqtgraph as pg
 
@@ -59,7 +60,12 @@ def main():
     apply_theme(app, theme_name, is_production)
 
     # start main window (launch)
-    window = MainWindow()
+    try:
+        window = MainWindow()
+    except DatabaseOpenError as exc:
+        QMessageBox.critical(None, "SeeSyst could not start",
+                             f"The application could not open its local storage. Your existing database has been preserved.\n\n{exc}")
+        return 1
     if getattr(window, "startup_cancelled", False):
         if hasattr(window, "force_close"):
             window.force_close = True
@@ -77,4 +83,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

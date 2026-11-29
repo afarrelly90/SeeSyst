@@ -557,3 +557,11 @@ QCheckBox#show_gpu_temp_analysis::indicator:checked {
     border: .08em solid @gpu_temp;
 }
 
+
+/* Evidence-based historical findings */
+QFrame#analysis_overview { border: 1px solid @border; border-radius: 8px; padding: 10px; }
+QFrame#analysis_finding { border-left: 3px solid @primary; border-radius: 4px; padding: 4px; }
+QFrame#analysis_finding[severity="warning"] { border-left-color: #db922f; }
+QFrame#analysis_finding[severity="critical"] { border-left-color: #d94848; }
+QFrame#analysis_finding QLabel { background: transparent; }
+QFrame#analysis_finding QPushButton { text-align: left; padding: 7px; font-weight: bold; }

@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from app.services.database_service import save_alert_history
 from app.services.settings_service import alert_history_enabled
 from app.services.utilities import format_metric
+from app.services.telemetry_statistics import METRICS
 
 
 class AlertService:
@@ -42,6 +43,9 @@ class AlertService:
                 "unit": "percent",
             },
         ]
+        aliases = {"ram": "ram_usage", "disk": "disk_usage"}
+        for rule in self.rules:
+            rule["threshold"] = METRICS[aliases.get(rule["key"], rule["key"])][2]
         self.state = {
             rule["key"]: {"active_since": None, "last_notified": None}
             for rule in self.rules

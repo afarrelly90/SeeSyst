@@ -1,35 +1,74 @@
 ﻿import json
+import math
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import pyqtgraph as pg
-from PySide6.QtCore import QObject, QSettings, Qt, QThread, Signal
+from PySide6.QtCore import QObject, QSettings, Qt, QThread, Signal, QRunnable, QThreadPool, QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QFileDialog, QHeaderView, QMessageBox, QTableWidgetItem, QToolTip, QWidget
 
 from app.services.analysis_service import AnalysisService
+from app.services import ai_provider_service as ai
+from app.pages.analysis_widgets import install_analysis_controls
+
+
+@dataclass(frozen=True)
+class DisplayUnits:
+    unit: str
+    def get_temperature_unit(self):
+        return self.unit
+    def get_temp_unit_label(self, degree_symbol=True):
+        return ("\u00b0" if degree_symbol else "") + self.unit
+    def convert_temperature(self, value):
+        return None if value is None else value * 9 / 5 + 32 if self.unit == "F" else value
+
+
+class SeriesSignals(QObject):
+    finished = Signal(int, dict)
+    failed = Signal(int, str)
+
+
+class SeriesWorker(QRunnable):
+    def __init__(self, generation, range_text, metric_text, unit):
+        super().__init__()
+        self.generation = generation
+        self.range_text, self.metric_text, self.unit = range_text, metric_text, unit
+        self.signals = SeriesSignals()
+
+    def run(self):
+        try:
+            service = AnalysisService(DisplayUnits(self.unit))
+            self.signals.finished.emit(self.generation, service.load_series(self.range_text, self.metric_text))
+        except Exception as exc:
+            self.signals.failed.emit(self.generation, str(exc))
 
 
 class AIAnalysisWorker(QObject):
     finished = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, analysis_service, endpoint_url, telemetry_payload, timeout=30):
+    def __init__(self, analysis_service, config, api_key, telemetry_payload, timeout=30):
         super().__init__()
         self.analysis_service = analysis_service
-        self.endpoint_url = endpoint_url
+        self.config = config
+        self._api_key = api_key
         self.telemetry_payload = telemetry_payload
         self.timeout = timeout
 
     def run(self):
         try:
             analysis_text = self.analysis_service.run_ai(
-                endpoint_url=self.endpoint_url,
+                config=self.config,
+                api_key=self._api_key,
                 telemetry_payload=self.telemetry_payload,
                 timeout=self.timeout,
             )
         except Exception as exc:
             self.failed.emit(str(exc))
             return
+        finally:
+            self._api_key = ""
 
         self.finished.emit(analysis_text)
 
@@ -45,8 +84,18 @@ class AnalysisPage(QObject):
         self.monitoring_service = monitoring_service
         self.analysis_service = AnalysisService(monitoring_service)
         self.settings = QSettings("SeeSyst", "SeeSyst")
-        self.ai_endpoint = self.settings.value("analysis/ai_endpoint", AnalysisService.AI_LAMBDA_URL)
-        self.ai_cache_key = "analysis/ai_cache_by_range"
+        self.ai_cache_key = "analysis/ai_cache_v3"
+        self.current_series = None
+        self.current_context = None
+        self.series_generation = 0
+        self.use_async_series = True
+        self.series_pool = QThreadPool(self)
+        self.series_pool.setMaxThreadCount(1)
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.setSingleShot(True)
+        self.refresh_timer.timeout.connect(self._start_series_load)
+        self.last_series_refresh = datetime.min
+        install_analysis_controls(self)
         self.last_ai_analysis_text = ""
         self.series_curves = {}
         self.analysis_has_enough_data = False
@@ -76,7 +125,15 @@ class AnalysisPage(QObject):
         self.ui.export_report_button.clicked.connect(self.export)
         self.ui.run_ai_analysis_button.clicked.connect(self.run_ai_analysis)
         self.monitoring_service.temp_unit_changed.connect(self.unit_changed)
-        self.monitoring_service.stats_updated.connect(self.update_cooldown_display)
+        self.monitoring_service.stats_updated.connect(self.update_ai_configuration)
+        self.monitoring_service.stats_updated.connect(self.on_stats_updated)
+        self.ui.stacked_widget.currentChanged.connect(self.on_page_changed)
+        if hasattr(self.monitoring_service, "history_loaded"):
+            self.monitoring_service.history_loaded.connect(self.refresh)
+        if hasattr(self.monitoring_service, "data_cleared"):
+            self.monitoring_service.data_cleared.connect(self.on_data_cleared)
+        self.refresh_button.clicked.connect(self.refresh)
+        self.smoothing_checkbox.toggled.connect(lambda _checked: self.render(self.current_series, self.ui.analysis_range_combo.currentText()) if self.current_series else None)
         for key, checkbox in self.analysis_checkbox_map.items():
             checkbox.toggled.connect(
                 lambda checked, k=key: self.series_curves[k].setVisible(
@@ -85,65 +142,45 @@ class AnalysisPage(QObject):
             )
 
     def setup_plot(self):
-        self.analysis_plot = pg.PlotWidget()
-        self.analysis_plot.showGrid(x=False, y=True, alpha=0.2)
-        self.analysis_plot.setLabel("left", "Value")
-        self.analysis_plot.setLabel("bottom", "Day")
-        self.analysis_plot.setMenuEnabled(False)
-        self.analysis_plot.setMouseEnabled(x=True, y=False)
-        self.analysis_plot.setDownsampling(auto=False, mode="peak")
-        self.analysis_plot.setClipToView(True)
-        self.analysis_plot.wheelEvent = lambda event: event.ignore()
-        self.analysis_plot.scene().sigMouseMoved.connect(self.handle_plot_hover)
-
-        palette = self.ui.analysis_page.palette()
-        bg = palette.color(self.ui.analysis_page.backgroundRole())
-        fg = palette.color(self.ui.analysis_page.foregroundRole())
-        self.analysis_plot.setBackground(bg)
-        for axis_name in ("left", "bottom"):
-            axis = self.analysis_plot.getAxis(axis_name)
-            axis.setPen(pg.mkPen(fg, width=1))
-            axis.setTextPen(pg.mkPen(fg))
-
+        self.colors = {"cpu_usage": "#2579c2", "gpu_usage": "#b45de6", "ram_usage": "#35b96c",
+                       "disk_usage": "#db922f", "cpu_temp": "#d94848", "gpu_temp": "#e368a0"}
+        self.plots = {}
+        for category, label in (("usage", "Utilisation (%)"), ("thermals", "Temperature"), ("storage", "Used capacity (%)")):
+            plot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem(orientation="bottom")})
+            plot.showGrid(x=False, y=True, alpha=0.2)
+            plot.setLabel("left", label)
+            plot.setLabel("bottom", "Time")
+            plot.setMenuEnabled(False)
+            plot.setMouseEnabled(x=True, y=False)
+            plot.setDownsampling(auto=False, mode="peak")
+            plot.setClipToView(True)
+            plot.setMinimumHeight(180)
+            plot.wheelEvent = lambda event: event.ignore()
+            plot.scene().sigMouseMoved.connect(lambda pos, target=plot: self.handle_plot_hover(pos, target))
+            if category != "thermals":
+                plot.setYRange(0, 100, padding=0.02)
+            self.plots[category] = plot
+            self.ui.analysis_chart_container_layout.addWidget(plot)
+        self.analysis_plot = self.plots["usage"]
         self.ui.analysis_chart_placeholder.hide()
-        self.ui.analysis_chart_container_layout.addWidget(self.analysis_plot)
-
-        self.colors = {
-            "cpu_usage": "#2579c2",
-            "gpu_usage": "#d35cff",
-            "ram_usage": "#4ff75d",
-            "disk_usage": "#f39c35",
-            "cpu_temp": "#d94848",
-            "gpu_temp": "#f06595",
-        }
-
         self.series_curves = {}
+        self.curve_plots = {}
         for key, color in self.colors.items():
-            curve = self.analysis_plot.plot(
-                [], [],
-                pen=pg.mkPen(color, width=2),
-                symbol="o",
-                symbolSize=6,
-                symbolBrush=color,
-                symbolPen=pg.mkPen(color, width=1),
-            )
+            category = "thermals" if key.endswith("_temp") else "storage" if key == "disk_usage" else "usage"
+            plot = self.plots[category]
+            curve = plot.plot([], [], pen=pg.mkPen(color, width=2), symbol="o", symbolSize=5,
+                              symbolBrush=color, symbolPen=pg.mkPen(color, width=1))
             curve.setDownsampling(auto=False)
             curve.setVisible(False)
             self.series_curves[key] = curve
-
+            self.curve_plots[key] = plot
         self.active_analysis_keys = set()
-
         self.analysis_checkbox_map = {
-            "cpu_usage": self.ui.show_cpu_analysis,
-            "gpu_usage": self.ui.show_gpu_analysis,
-            "ram_usage": self.ui.show_ram_analysis,
-            "disk_usage": self.ui.show_disk_analysis,
-            "cpu_temp": self.ui.show_cpu_temp_analysis,
-            "gpu_temp": self.ui.show_gpu_temp_analysis,
-        }
-        for key, checkbox in self.analysis_checkbox_map.items():
+            "cpu_usage": self.ui.show_cpu_analysis, "gpu_usage": self.ui.show_gpu_analysis,
+            "ram_usage": self.ui.show_ram_analysis, "disk_usage": self.ui.show_disk_analysis,
+            "cpu_temp": self.ui.show_cpu_temp_analysis, "gpu_temp": self.ui.show_gpu_temp_analysis}
+        for checkbox in self.analysis_checkbox_map.values():
             checkbox.setChecked(True)
-
         self.apply_analysis_checkbox_colors()
 
     def apply_analysis_checkbox_colors(self):
@@ -179,19 +216,84 @@ class AnalysisPage(QObject):
         self.refresh()
 
     def refresh(self):
+        self.series_generation += 1
+        self.current_series = None
+        self.current_context = None
+        self.analysis_has_enough_data = False
+        self.ui.run_ai_analysis_button.setEnabled(False)
+        self.ui.export_report_button.setEnabled(False)
+        self.overview.coverage.setText("Updating analysis...")
+        self.set_plot_visible(False, "Updating history...")
+        self.overview.clear_findings()
+        self.refresh_timer.start(150)
+
+    def _start_series_load(self):
+        self.series_pool.clear()
         range_text = self.ui.analysis_range_combo.currentText()
         metric_text = self.ui.analysis_metric_combo.currentText()
-        series = self.analysis_service.load_series(range_text, metric_text)
+        self.requested_context = (range_text, metric_text, self.monitoring_service.get_temperature_unit())
+        worker = SeriesWorker(self.series_generation, *self.requested_context)
+        worker.signals.finished.connect(self._on_series_loaded)
+        worker.signals.failed.connect(self._on_series_failed)
+        self.series_pool.start(worker)
+
+    def _on_series_failed(self, generation, error):
+        if generation != self.series_generation:
+            return
+        self.overview.coverage.setText(f"Analysis could not be loaded: {error}")
+        self.set_plot_visible(False, "History is unavailable. Check monitoring status and try Refresh.")
+
+    def _on_series_loaded(self, generation, series):
+        if generation != self.series_generation:
+            return
+        self.current_series = series
+        self.current_context = self.requested_context
+        self.last_series_refresh = datetime.now()
+        range_text, _metric_text, _unit = self.current_context
         self.analysis_has_enough_data = self.series_has_enough_data(series)
         self.render(series, range_text)
         self.set_summary(series)
         self.set_bottlenecks(series)
         self.set_recommendations(series)
+        self.overview.update_findings(series, self.analysis_service.findings(series))
+        self.overview.update_measurements(self.analysis_service.measurement_rows(series))
         self.ui.ai_analysis_range_value.setText(range_text)
-        self.load_ai_for_range(range_text)
+        if not self.ai_in_progress:
+            self.load_ai_for_range(range_text)
         self.update_export_button_state(range_text)
 
+    def on_page_changed(self, _index):
+        if self.ui.stacked_widget.currentWidget() is self.ui.analysis_page:
+            self.refresh()
+
+    def on_stats_updated(self, _stats):
+        if (self.ui.stacked_widget.currentWidget() is self.ui.analysis_page
+                and (datetime.now() - self.last_series_refresh).total_seconds() >= 30
+                and not self.refresh_timer.isActive() and not self.series_pool.activeThreadCount()):
+            self.refresh()
+
+    def on_data_cleared(self):
+        self.clear_ai_cache()
+        self.refresh()
+
+    def shutdown(self):
+        self.series_generation += 1
+        self.refresh_timer.stop()
+        self.series_pool.clear()
+        self.series_pool.waitForDone()
+        if self.ai_thread is not None and self.ai_thread.isRunning():
+            self.ai_thread.requestInterruption()
+            self.ai_thread.quit()
+            self.ai_thread.wait()
+
+    def action_series(self, range_text, metric_text):
+        if getattr(self, "use_async_series", False):
+            return self.current_series or {"points": [], "enough_data": False}
+        return self.analysis_service.load_series(range_text, metric_text)
+
     def series_has_enough_data(self, series):
+        if "enough_data" in series:
+            return bool(series["enough_data"])
         min_points = max(1, int(series.get("min_points", 1)))
         return len(series.get("points", [])) >= min_points
 
@@ -212,7 +314,9 @@ class AnalysisPage(QObject):
         self.settings.sync()
 
     def clear_ai_cache(self):
-        self.settings.remove(self.ai_cache_key)
+        self.ai_cache_epoch = getattr(self, "ai_cache_epoch", 0) + 1
+        for key in (self.ai_cache_key, "analysis/ai_cache_v2", "analysis/ai_cache_by_range"):
+            self.settings.remove(key)
         self.settings.sync()
         self.last_ai_analysis_text = ""
 
@@ -223,62 +327,36 @@ class AnalysisPage(QObject):
     def range_slot(self, range_text):
         return self.analysis_service.range_key(range_text)
 
-    def cooldown_remaining(self, range_text):
-        cache = self.ai_cache()
-        key = self.range_slot(range_text)
-        entry = cache.get(key, {}) if isinstance(cache, dict) else {}
-        created_at = entry.get("created_at") if isinstance(entry, dict) else None
-        if not created_at:
-            return timedelta(0)
+    def cache_slot(self, range_text, metric_text=None, unit=None, provider_identity=None):
+        metric_text = metric_text or self.ui.analysis_metric_combo.currentText()
+        unit = unit or (self.monitoring_service.get_temperature_unit() if hasattr(self, "monitoring_service") else "C")
+        identity = provider_identity or ai.load_config(self.settings).identity
+        return f"{self.range_slot(range_text)}|{metric_text}|{unit}|{identity}"
 
+    def ai_configuration_error(self):
         try:
-            created_dt = datetime.fromisoformat(created_at)
-        except ValueError:
-            return timedelta(0)
+            config = ai.load_config(self.settings).validate()
+            if not config.local and not ai.has_api_key(config):
+                return "Add an API key in Settings > AI analysis."
+        except (ValueError, OSError) as exc:
+            return str(exc)
+        return ""
 
-        unlock_dt = created_dt + timedelta(hours=self.ai_cooldown_hours(range_text))
-        remaining = unlock_dt - datetime.now()
-        return remaining if remaining.total_seconds() > 0 else timedelta(0)
+    def update_ai_configuration(self, _stats=None):
+        self.update_ai_button_state(self.ui.analysis_range_combo.currentText())
 
-    def ai_cooldown_hours(self, range_text):
-        service = getattr(self, "analysis_service", None)
-        cooldown = getattr(service, "ai_cooldown_hours", None)
-        if callable(cooldown):
-            return cooldown(range_text)
-        return getattr(self, "AI_COOLDOWN_HOURS", 24)
-
-    def format_duration(self, duration):
-        total_seconds = max(0, int(duration.total_seconds()))
-        days, remainder = divmod(total_seconds, 86400)
-        hours, remainder = divmod(remainder, 3600)
-        minutes, seconds = divmod(remainder, 60)
-
-        parts = []
-        if days:
-            parts.append(f"{days} day{'s' if days != 1 else ''}")
-        if hours:
-            parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
-        if minutes:
-            parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
-        if not parts:
-            parts.append(f"{seconds} second{'s' if seconds != 1 else ''}")
-        return " ".join(parts)
-
-    def cooldown_window_text(self):
-        range_text = self.ui.analysis_range_combo.currentText()
-        return self.format_duration(timedelta(hours=self.ai_cooldown_hours(range_text)))
-
-    def update_cooldown_display(self, stats=None):
-        range_text = self.ui.analysis_range_combo.currentText()
-        self.update_ai_button_state(range_text)
+    def on_ai_configuration_changed(self):
+        self.last_ai_analysis_text = ""
+        self.load_ai_for_range(self.ui.analysis_range_combo.currentText())
 
     def ai_confirmation_message(self, range_text, metric_text):
-        cooldown_text = self.cooldown_window_text()
-        return (
-            f"Run AI analysis for {range_text} / {metric_text}?\n\n"
-            f"After the analysis completes, you must wait {cooldown_text} before running AI analysis for this period again.\n\n"
-            f"Please keep in mind AI analysis can make mistakes."
-        )
+        config = ai.load_config(self.settings)
+        return (f"Run AI analysis for {range_text} / {metric_text}?\n\n"
+                f"Send the selected telemetry summary and findings directly to {config.label} using {config.model}.\n"
+                f"Destination: {config.url}\n\n"
+                "This uses your API account and may incur provider charges. No SeeSyst relay is used. "
+                "Your API key is sent only as authentication, not included in the telemetry.\n\n"
+                "AI analysis can make mistakes. Continue?")
 
     def confirm_ai_analysis(self, range_text, metric_text):
         if not self.use_async_ai:
@@ -299,30 +377,16 @@ class AnalysisPage(QObject):
             self.ui.run_ai_analysis_button.setEnabled(False)
             self.ui.run_ai_analysis_button.setText("Running...")
             return
-
-        if not self.analysis_has_enough_data:
+        error = self.ai_configuration_error()
+        if error:
             self.ui.run_ai_analysis_button.setEnabled(False)
-            self.ui.run_ai_analysis_button.setText("Not enough data")
+            self.ui.run_ai_analysis_button.setText("Configure AI in Settings")
+            self.ui.run_ai_analysis_button.setToolTip(error)
+            self.set_ai_status("Setup required")
             return
-
-        remaining = self.cooldown_remaining(range_text)
-        if remaining.total_seconds() <= 0:
-            self.ui.run_ai_analysis_button.setEnabled(True)
-            self.ui.run_ai_analysis_button.setText("Run AI Analysis")
-            self.ui.run_ai_analysis_button.setToolTip("")
-
-            #transition to Ready when clearing a cooldown 
-            status_reader = getattr(self.ui.ai_analysis_status_value, "text", None)
-            status_text = status_reader() if callable(status_reader) else ""
-            if status_text.lower().startswith("cooldown"):
-                self.set_ai_status("Ready")
-            return
-
-        remaining_text = self.format_duration(remaining)
-        self.ui.run_ai_analysis_button.setEnabled(False)
-        self.ui.run_ai_analysis_button.setText(f"Cooldown")
-        self.ui.run_ai_analysis_button.setToolTip(f"AI analysis is on cooldown for this range.\nTime remaining: {remaining_text}")
-        self.set_ai_status(f"Cooldown - {remaining_text} left")
+        self.ui.run_ai_analysis_button.setEnabled(self.analysis_has_enough_data)
+        self.ui.run_ai_analysis_button.setText("Run AI Analysis" if self.analysis_has_enough_data else "Not enough data")
+        self.ui.run_ai_analysis_button.setToolTip("Requests use your own provider account. You review the destination before sending.")
 
     def update_export_button_state(self, range_text):
         button = getattr(self.ui, "export_report_button", None)
@@ -346,8 +410,21 @@ class AnalysisPage(QObject):
         if ai_thread is not None and ai_thread.isRunning():
             return
 
+        try:
+            config = ai.load_config(self.settings).validate()
+            api_key = ai.get_api_key(config)
+        except Exception as exc:
+            self.set_ai_status(str(exc))
+            return
         self.ai_in_progress = True
+        self.pending_ai_provider_identity = config.identity
+        self.pending_ai_provider_label = config.label
+        self.pending_ai_model = config.model
         self.pending_ai_range_text = range_text
+        self.pending_ai_metric_text = metric_text
+        self.pending_ai_unit = self.monitoring_service.get_temperature_unit() if hasattr(self, "monitoring_service") else "C"
+        self.pending_ai_revision = telemetry.get("data_revision")
+        self.pending_ai_cache_epoch = getattr(self, "ai_cache_epoch", 0)
         self.ui.run_ai_analysis_button.setEnabled(False)
         self.ui.run_ai_analysis_button.setText("Running...")
         self.set_ai_sections("Generating AI analysis...", [], [])
@@ -355,25 +432,29 @@ class AnalysisPage(QObject):
         self.set_ai_status("Running")
 
         if not self.use_async_ai:
-            self.run_ai_analysis_sync(range_text, telemetry)
+            self.run_ai_analysis_sync(range_text, telemetry, config, api_key)
             return
 
         self.ai_thread = QThread()
-        self.ai_worker = AIAnalysisWorker(self.analysis_service, self.ai_endpoint, telemetry)
+        self.ai_worker = AIAnalysisWorker(self.analysis_service, config, api_key, telemetry)
         self.ai_worker.moveToThread(self.ai_thread)
 
         self.ai_worker.finished.connect(self.on_ai_analysis_finished)
         self.ai_worker.failed.connect(self.on_ai_analysis_failed)
         self.ai_worker.finished.connect(self.ai_thread.quit)
         self.ai_worker.failed.connect(self.ai_thread.quit)
+        self.ai_worker.finished.connect(self.ai_worker.deleteLater)
+        self.ai_worker.failed.connect(self.ai_worker.deleteLater)
         self.ai_thread.finished.connect(self.on_ai_thread_done)
+        self.ai_thread.finished.connect(self.ai_thread.deleteLater)
         self.ai_thread.started.connect(self.ai_worker.run)
         self.ai_thread.start()
 
-    def run_ai_analysis_sync(self, range_text, telemetry):
+    def run_ai_analysis_sync(self, range_text, telemetry, config, api_key):
         try:
             analysis_text = self.analysis_service.run_ai(
-                endpoint_url=self.ai_endpoint,
+                config=config,
+                api_key=api_key,
                 telemetry_payload=telemetry,
             )
         except Exception as exc:
@@ -384,31 +465,32 @@ class AnalysisPage(QObject):
 
     def on_ai_analysis_finished(self, analysis_text):
         range_text = getattr(self, "pending_ai_range_text", None) or self.ui.analysis_range_combo.currentText()
+        metric_text = getattr(self, "pending_ai_metric_text", None) or self.ui.analysis_metric_combo.currentText()
+        unit = getattr(self, "pending_ai_unit", "C")
         self.ai_in_progress = False
-        self.last_ai_analysis_text = analysis_text
-        sections = self.analysis_service.split_sections(analysis_text)
-        self.set_ai_sections(
-            sections.get("summary", ""),
-            sections.get("issues", []),
-            sections.get("recommendations", []),
-        )
-
+        if getattr(self, "pending_ai_cache_epoch", 0) != getattr(self, "ai_cache_epoch", 0):
+            return  # Deleted history must not reappear when an older request finishes.
         cache = self.ai_cache()
-        cache[self.range_slot(range_text)] = {
-            "analysis": analysis_text,
-            "created_at": datetime.now().isoformat(timespec="seconds"),
+        cache[self.cache_slot(range_text, metric_text, unit, getattr(self, "pending_ai_provider_identity", None))] = {
+            "analysis": analysis_text, "created_at": datetime.now().isoformat(timespec="seconds"),
+            "data_revision": getattr(self, "pending_ai_revision", None),
+            "provider": getattr(self, "pending_ai_provider_label", ""), "model": getattr(self, "pending_ai_model", ""),
         }
         self.save_ai_cache(cache)
-        self.set_ai_status("Complete")
-        self.update_ai_button_state(range_text)
+        self.load_ai_for_range(self.ui.analysis_range_combo.currentText())
 
     def on_ai_analysis_failed(self, error_text):
-        range_text = getattr(self, "pending_ai_range_text", None) or self.ui.analysis_range_combo.currentText()
         self.ai_in_progress = False
-        self.last_ai_analysis_text = None
-        self.set_ai_sections(f"AI analysis failed: {error_text}", [], [])
-        self.ui.ai_analysis_outputs.setCurrentIndex(0)
-        self.set_ai_status("Failed")
+        range_text = self.ui.analysis_range_combo.currentText()
+        if (getattr(self, "pending_ai_provider_identity", ai.load_config(self.settings).identity) != ai.load_config(self.settings).identity
+                or getattr(self, "pending_ai_cache_epoch", 0) != getattr(self, "ai_cache_epoch", 0)):
+            self.load_ai_for_range(range_text)
+            return
+        if (getattr(self, "pending_ai_range_text", range_text) == range_text
+                and getattr(self, "pending_ai_metric_text", self.ui.analysis_metric_combo.currentText()) == self.ui.analysis_metric_combo.currentText()):
+            self.last_ai_analysis_text = None
+            self.set_ai_sections(f"AI analysis failed: {error_text}", [], [])
+            self.set_ai_status("Failed")
         self.update_ai_button_state(range_text)
 
     def on_ai_thread_done(self):
@@ -418,7 +500,7 @@ class AnalysisPage(QObject):
 
     def load_ai_for_range(self, range_text):
         cache = self.ai_cache()
-        key = self.range_slot(range_text)
+        key = self.cache_slot(range_text)
         entry = cache.get(key, {}) if isinstance(cache, dict) else {}
         analysis_text = entry.get("analysis") if isinstance(entry, dict) else None
 
@@ -430,7 +512,13 @@ class AnalysisPage(QObject):
                 sections.get("issues", []),
                 sections.get("recommendations", []),
             )
-            self.set_ai_status("Loaded")
+            revision = (getattr(self, "current_series", None) or {}).get("data_revision")
+            older = bool(revision and entry.get("data_revision") != revision)
+            self.set_ai_status("Cached - older observations" if older else "Loaded")
+            context_label = getattr(self.ui, "ai_analysis_range_value", None)
+            if context_label is not None:
+                source = f"{entry.get('provider', '')} / {entry.get('model', '')}"
+                context_label.setText(f"{range_text} | {source} | Generated {entry.get('created_at', 'earlier')}" + (" | Older observations" if older else ""))
         else:
             self.last_ai_analysis_text = ""
             self.set_ai_sections("No analysis generated for this range yet.", [], [])
@@ -440,133 +528,82 @@ class AnalysisPage(QObject):
 
     def render(self, series, range_text):
         points = series["points"]
-        active_keys = set(series["keys"])
-        self.active_analysis_keys = active_keys
+        self.active_analysis_keys = set(series["keys"])
         self.hover_points = points
-        self.analysis_plot.setLabel("bottom", series.get("x_axis_title", "Time"))
-
-        min_points = max(1, int(series.get("min_points", 1)))
-        enough_data = len(points) >= min_points
-
-        if not enough_data:
-            self.hover_labels = {}
-            self.last_hover_signature = None
-            QToolTip.hideText()
-            self.clear_plot_curves()
-            self.analysis_plot.getAxis("bottom").setTicks(None)
-            self.set_plot_visible(
-                False,
-                (
-                    f"Not enough data to graph {range_text} yet.\n"
-                    f"Please keep the application running to collect more data.\n"
-                ),
-            )
+        enough_data = bool(points)
+        self.set_plot_visible(enough_data, "No history available for this period. Enable monitoring to begin collecting observations.")
+        self.clear_plot_curves()
+        if not points:
             return
-
-        self.set_plot_visible(True)
-
-        day_labels = self.analysis_service.axis_ticks(points) if points else []
-        self.hover_labels = {pos: label for pos, label in day_labels}
-        axis = self.analysis_plot.getAxis("bottom")
-        axis.setTicks([day_labels] if day_labels else None)
-
+        timestamps = [point["ts"].timestamp() for point in points]
+        gap_seconds = {"1h": 90, "24h": 1350}.get(series.get("range_key"), 86400 * 1.5)
+        if series.get("range_key") in ("6m", "1y"):
+            gap_seconds = 86400 * 40
         for key, curve in self.series_curves.items():
-            if not points or key not in active_keys:
-                curve.setData([], [])
-                curve.setVisible(False)
+            if key not in self.active_analysis_keys:
                 continue
-
             xs, ys = [], []
-            for idx, row in enumerate(points):
-                value = row.get(key)
-                if value is None:
-                    continue
-                xs.append(idx)
-                ys.append(float(value))
+            for idx, point in enumerate(points):
+                if idx and timestamps[idx] - timestamps[idx - 1] > gap_seconds:
+                    xs.append((timestamps[idx] + timestamps[idx - 1]) / 2)
+                    ys.append(float("nan"))
+                xs.append(timestamps[idx])
+                value = point.get(key)
+                ys.append(float(value) if value is not None else float("nan"))
+            if self.smoothing_checkbox.isChecked():
+                previous = None
+                for index, value in enumerate(ys):
+                    if not math.isfinite(value):
+                        previous = None
+                    else:
+                        previous = value if previous is None else 0.35 * value + 0.65 * previous
+                        ys[index] = previous
+            curve.setData(xs, ys, connect="finite")
+            curve.setVisible(self.analysis_checkbox_map[key].isChecked())
+        for category, plot in self.plots.items():
+            visible = any(self.curve_plots[key] is plot and key in self.active_analysis_keys for key in self.series_curves)
+            plot.setVisible(visible)
+            palette = self.ui.analysis_page.palette()
+            plot.setBackground(palette.color(self.ui.analysis_page.backgroundRole()))
+            for axis in ("left", "bottom"):
+                plot.getAxis(axis).setTextPen(palette.color(self.ui.analysis_page.foregroundRole()))
+            span = max(3600, timestamps[-1] - timestamps[0])
+            plot.setXRange(timestamps[0] - span * 0.02, timestamps[-1] + span * 0.02, padding=0)
+        self.plots["thermals"].setLabel("left", f"Temperature ({self.monitoring_service.get_temp_unit_label()})")
 
-            checkbox = self.analysis_checkbox_map.get(key)
-            is_checked = checkbox is None or checkbox.isChecked()
-            if xs:
-                smoothed_ys = self.smooth_series(ys)
-                color = self.colors.get(key, "#888888")
-                curve.setData(
-                    xs,
-                    smoothed_ys,
-                    symbol="o",
-                    symbolSize=6,
-                    symbolBrush=color,
-                    symbolPen=pg.mkPen(color, width=1),
-                )
-                curve.setVisible(is_checked)
-            else:
-                curve.setData([], [])
-                curve.setVisible(False)
-
-        if points:
-            day_positions = list(range(len(points)))
-            min_x = day_positions[0]
-            max_x = day_positions[-1]
-            span = max(1.0, max_x - min_x)
-            vb = self.analysis_plot.getViewBox()
-            vb.setLimits(xMin=min_x - 0.25, xMax=max_x + 0.25, minXRange=1.0, maxXRange=span + 1.0)
-            self.analysis_plot.setXRange(min_x - 0.1, max_x + 0.1, padding=0)
-
-    def handle_plot_hover(self, scene_pos):
-        if not self.analysis_plot.isVisible() or not self.hover_points:
-            self.last_hover_signature = None
-            QToolTip.hideText()
+    def handle_plot_hover(self, scene_pos, plot=None):
+        from bisect import bisect_left
+        plot = plot or self.analysis_plot
+        if not plot.isVisible() or not self.hover_points:
             return
-
-        now = datetime.now()
-        if (now - self.last_hover_at).total_seconds() < 0.12:
-            return
-        self.last_hover_at = now
-
-        view_box = self.analysis_plot.getViewBox()
-        if view_box is None:
-            return
-
-        view_pos = view_box.mapSceneToView(scene_pos)
-        best_match = None
-        best_distance = float("inf")
-        max_distance = 12.0
-
+        view = plot.getViewBox()
+        view_pos = view.mapSceneToView(scene_pos)
+        best, best_distance = None, 12.0
         for key, curve in self.series_curves.items():
-            if key not in self.active_analysis_keys or not curve.isVisible():
+            if self.curve_plots[key] is not plot or not curve.isVisible():
                 continue
-
             xs, ys = curve.getData()
-            if xs is None or ys is None:
+            if xs is None:
                 continue
-
-            idx_guess = int(round(view_pos.x()))
-            for probe_idx in (idx_guess - 1, idx_guess, idx_guess + 1):
-                if probe_idx < 0:
+            candidate = bisect_left(xs, view_pos.x())
+            for idx in (candidate - 1, candidate):
+                if idx < 0 or idx >= len(xs) or not math.isfinite(float(ys[idx])):
                     continue
-                match_indexes = [i for i, x in enumerate(xs) if int(round(float(x))) == probe_idx]
-                if not match_indexes:
-                    continue
-
-                point_i = match_indexes[0]
-                scene_point = view_box.mapViewToScene(pg.Point(float(xs[point_i]), float(ys[point_i])))
-                dx = scene_point.x() - scene_pos.x()
-                dy = scene_point.y() - scene_pos.y()
-                distance = (dx * dx + dy * dy) ** 0.5
+                point = view.mapViewToScene(pg.Point(float(xs[idx]), float(ys[idx])))
+                distance = ((point.x() - scene_pos.x()) ** 2 + (point.y() - scene_pos.y()) ** 2) ** 0.5
                 if distance < best_distance:
-                    best_distance = distance
-                    best_match = (key, probe_idx)
-
-        if best_match is None or best_distance > max_distance:
-            self.last_hover_signature = None
+                    best, best_distance = (key, float(xs[idx]), float(ys[idx])), distance
+        if best is None:
             QToolTip.hideText()
             return
-
-        key, idx = best_match
-        signature = (key, idx)
-        if signature == self.last_hover_signature:
-            return
-        self.last_hover_signature = signature
-        self.show_point_tooltip(key, idx)
+        key, timestamp, displayed = best
+        index = next((idx for idx, point in enumerate(self.hover_points) if point["ts"].timestamp() == timestamp), None)
+        if index is not None:
+            original = self.hover_points[index].get(key)
+            message = f"{datetime.fromtimestamp(timestamp):%d %b %Y %H:%M}\n{key.replace('_', ' ').title()} bucket average: {self.format_tooltip_value(key, original)}"
+            if self.smoothing_checkbox.isChecked():
+                message += f"\nSmoothed display: {self.format_tooltip_value(key, displayed)}"
+            QToolTip.showText(QCursor.pos(), message, plot)
 
     def show_point_tooltip(self, key, idx):
         if idx < 0 or idx >= len(self.hover_points):
@@ -600,7 +637,8 @@ class AnalysisPage(QObject):
     def set_plot_visible(self, visible, message=""):
         self.ui.analysis_chart_placeholder.setText(message)
         self.ui.analysis_chart_placeholder.setVisible(not visible)
-        self.analysis_plot.setVisible(visible)
+        for plot in self.plots.values():
+            plot.setVisible(visible)
 
     def smooth_series(self, ys, alpha=0.35):
         # smoothing is visual only raw values are still used for analysis
@@ -618,7 +656,7 @@ class AnalysisPage(QObject):
             self.ui.analysis_graph_summary_ram,
             self.ui.analysis_graph_summary_disk,
         ]
-        if not self.analysis_plot.isVisible():
+        if not series.get("points"):
             for label in labels:
                 label.clear()
                 label.setVisible(False)
@@ -675,21 +713,17 @@ class AnalysisPage(QObject):
         range_text = self.ui.analysis_range_combo.currentText()
         metric_text = self.ui.analysis_metric_combo.currentText()
 
-        series = self.analysis_service.load_series(range_text, metric_text)
-        min_points = max(1, int(series.get("min_points", 2)))
-        if len(series.get("points", [])) < min_points:
+        series = self.action_series(range_text, metric_text)
+        if not self.series_has_enough_data(series):
             self.analysis_has_enough_data = False
             self.set_ai_status("Not enough data points for AI analysis")
             self.update_ai_button_state(range_text)
             return
 
         self.analysis_has_enough_data = True
-        remaining = self.cooldown_remaining(range_text)
-        if remaining.total_seconds() > 0:
-            hours = int(remaining.total_seconds() // 3600)
-            minutes = int((remaining.total_seconds() % 3600) // 60)
-            self.set_ai_status(f"Cooldown ({hours:02d}:{minutes:02d} left)")
-            self.update_ai_button_state(range_text)
+        error = self.ai_configuration_error()
+        if error:
+            self.set_ai_status(error)
             return
 
         telemetry = self.analysis_service.ai_payload(series, range_text, metric_text)
@@ -704,7 +738,7 @@ class AnalysisPage(QObject):
         try:
             range_text = self.ui.analysis_range_combo.currentText()
             metric_text = self.ui.analysis_metric_combo.currentText()
-            series = self.analysis_service.load_series(range_text, metric_text)
+            series = self.action_series(range_text, metric_text)
             self.analysis_has_enough_data = self.series_has_enough_data(series)
             self.update_export_button_state(range_text)
 
@@ -736,23 +770,19 @@ class AnalysisPage(QObject):
             generated_at = datetime.now()
             ai_included = bool(self.last_ai_analysis_text)
 
-            trend_alerts = []
-            for i in range(self.ui.bottleneck_indicators_list.count()):
-                trend_alerts.append(self.ui.bottleneck_indicators_list.item(i).text())
-
-            recommendations = []
-            for row in range(self.ui.recommendations_table.rowCount()):
-                values = []
-                for col in range(self.ui.recommendations_table.columnCount()):
-                    item = self.ui.recommendations_table.item(row, col)
-                    values.append(item.text() if item else "")
-                while len(values) < 5:
-                    values.append("")
-                recommendations.append(values[:5])
-
+            trend_alerts = self.analysis_service.analysis_rules(series) if hasattr(self.analysis_service, "analysis_rules") else []
+            recommendations = self.analysis_service.recommendation_rows(series) if hasattr(self.analysis_service, "recommendation_rows") else []
+            summary = self.analysis_service.summary_labels(series) if hasattr(self.analysis_service, "summary_labels") else {
+                "cpu": self.ui.analysis_graph_summary_cpu.text(), "ram": self.ui.analysis_graph_summary_ram.text(),
+                "disk": self.ui.analysis_graph_summary_disk.text()}
+            if "statistics" in series:
+                summary["cpu"] += f" | Coverage {series.get('coverage', 0):.1%}; approximately {series.get('observed_seconds', 0) / 3600:.1f} sampled hours."
             ai_text = ""
             if self.last_ai_analysis_text:
                 ai_text = self.analysis_service.ai_export_text(self.last_ai_analysis_text)
+                entry = self.ai_cache().get(self.cache_slot(range_text), {})
+                if entry.get("created_at"):
+                    ai_text = f"AI report: {entry.get('provider', '')} / {entry.get('model', '')}; generated {entry['created_at']} (cached observations).\n\n" + ai_text
 
             self.analysis_service.export_pdf_report(
                 path=path,
@@ -762,10 +792,11 @@ class AnalysisPage(QObject):
                 trend_alerts=trend_alerts,
                 recommendations=recommendations,
                 ai_text=ai_text,
-                summary_cpu=self.ui.analysis_graph_summary_cpu.text(),
-                summary_ram=self.ui.analysis_graph_summary_ram.text(),
-                summary_disk=self.ui.analysis_graph_summary_disk.text(),
+                summary_cpu=summary["cpu"],
+                summary_ram=summary["ram"],
+                summary_disk=summary["disk"],
                 ai_included=ai_included,
+                measurements=self.analysis_service.measurement_rows(series) if hasattr(self.analysis_service, "measurement_rows") else None,
             )
         except Exception as exc:
             QMessageBox.warning(

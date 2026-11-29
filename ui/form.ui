@@ -13,7 +13,7 @@
   <property name="minimumSize">
    <size>
     <width>1014</width>
-    <height>811</height>
+    <height>700</height>
    </size>
   </property>
   <property name="font">
@@ -1669,7 +1669,7 @@
                               </font>
                              </property>
                              <property name="text">
-                              <string>Disk Free:</string>
+                              <string>Disk Used:</string>
                              </property>
                              <property name="wordWrap">
                               <bool>true</bool>

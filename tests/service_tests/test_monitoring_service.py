@@ -52,7 +52,7 @@ def test_monitoring_init_collects_once_and_uses_configured_interval(monkeypatch)
         save_handler=save_spy,
     )
 
-    service = monitoring_service.MonitoringService()
+    service = monitoring_service.MonitoringService(background=False)
     assert service.timer.started_interval == monitoring_service.COLLECT_INTERVAL
     assert service.latest_stats["cpu"] == 11.0
     assert "timestamp" in service.latest_stats
@@ -66,7 +66,7 @@ def test_collect_stats_failure_is_handled_without_crash(monkeypatch):
         save_handler=lambda _stats: None,
     )
 
-    service = monitoring_service.MonitoringService()
+    service = monitoring_service.MonitoringService(background=False)
     latest_before = service.latest_stats.copy()
 
     def raise_get_stats():
@@ -84,7 +84,7 @@ def test_set_temperature_unit_normalizes_and_emits(monkeypatch): # test that set
         save_handler=lambda _stats: None,
     )
 
-    service = monitoring_service.MonitoringService()
+    service = monitoring_service.MonitoringService(background=False)
     seen_units = []
     service.temp_unit_changed.connect(lambda unit: seen_units.append(unit))
 
@@ -108,7 +108,7 @@ def test_collect_stats_uses_typeerror_fallback_call_signature(monkeypatch):
 
     monkeypatch.setattr(monitoring_service, "get_system_stats", get_stats_no_args)
 
-    service = monitoring_service.MonitoringService()
+    service = monitoring_service.MonitoringService(background=False)
     service.collect_stats()
 
     assert calls["count"] >= 2
@@ -123,7 +123,7 @@ def test_collect_stats_error_path_is_swallowed_with_logging(monkeypatch, capsys)
     monkeypatch.setattr(monitoring_service, "ENABLE_STATS_LOG", True)
     monkeypatch.setattr(monitoring_service, "get_system_stats", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("boom")))
 
-    service = monitoring_service.MonitoringService()
+    service = monitoring_service.MonitoringService(background=False)
     before = service.latest_stats.copy()
     service.collect_stats()
     after = service.latest_stats
@@ -139,7 +139,7 @@ def test_temperature_accessors_and_formatting_cover_units(monkeypatch):
         save_handler=lambda _stats: None,
     )
 
-    service = monitoring_service.MonitoringService()
+    service = monitoring_service.MonitoringService(background=False)
     assert service.get_temperature_unit() == "C"
     assert service.convert_temperature(None) is None
     assert service.format_temperature(None) == "Unavailable"
@@ -165,7 +165,7 @@ def test_pause_resume_toggle_and_delete_all_data(monkeypatch):
         lambda: clear_calls.__setitem__("count", clear_calls["count"] + 1),
     )
 
-    service = monitoring_service.MonitoringService()
+    service = monitoring_service.MonitoringService(background=False)
     assert service.is_paused() is False
 
     service.pause_monitoring()
@@ -193,7 +193,7 @@ def test_has_data_to_delete_uses_latest_stats_and_saved_data(monkeypatch):
         save_handler=lambda _stats: None,
     )
 
-    service = monitoring_service.MonitoringService()
+    service = monitoring_service.MonitoringService(background=False)
     service.latest_stats = {}
 
     monkeypatch.setattr(monitoring_service, "has_saved_data", lambda: False)

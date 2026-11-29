@@ -1,4 +1,5 @@
 from datetime import datetime
+from time import monotonic
 from PySide6.QtCore import Qt, QSortFilterProxyModel, QThread, Signal, QObject, QSettings
 from PySide6.QtGui import QBrush, QColor, QStandardItemModel, QStandardItem
 from PySide6.QtWidgets import QAbstractItemView, QMessageBox, QHeaderView, QSystemTrayIcon
@@ -42,16 +43,23 @@ class CleanupWorker(QObject):  # used for tracking progress of cleanup since it 
     def __init__(self, entries):
         super().__init__()
         self.entries = entries
+        self.last_progress = 0
         self.cancel_requested = False
 
     def cancel(self):
         self.cancel_requested = True
 
+    def report_progress(self, current, total):
+        now = monotonic()
+        if current == total or now - self.last_progress >= 0.1:
+            self.last_progress = now
+            self.progress.emit(current, total)
+
     def run(self):
         try:
             removed, size_deleted, rows_to_delete, failed_entries = clean_cleanup_entries(
                 self.entries,
-                progress_callback=lambda current, total: self.progress.emit(current, total),
+                progress_callback=self.report_progress,
                 cancel_check=lambda: self.cancel_requested,
             )
             self.finished.emit(removed, size_deleted, rows_to_delete, failed_entries)
@@ -123,6 +131,14 @@ class CleanupPage(QObject):
         self.ui.scan_clean_progress.setVisible(False)
         self.ui.scan_clean_progress.setValue(0)
         self.refresh_last_scan_text()
+
+    def shutdown(self):
+        for worker, thread in ((self.scan_worker, self.scan_thread), (self.clean_worker, self.clean_thread)):
+            if worker is not None:
+                worker.cancel()
+            if thread is not None and thread.isRunning():
+                thread.quit()
+                thread.wait()
 
     def refresh_last_scan_text(self):
         last_scan_value = self.settings.value(self.LAST_SCAN_SETTINGS_KEY, "Never")

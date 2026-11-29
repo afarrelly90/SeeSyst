@@ -798,6 +798,7 @@ class StatsPage:
         cutoff = window_end - timedelta(minutes=self.time_window_minutes)
         filtered = [(ts, val) for ts, val in series if ts >= cutoff]
 
+        observed_values = [self.maybe_convert_temp(value, key) for _, value in filtered]
         filtered = downsample_series_points(filtered, max_plot_points(self.time_window_minutes))
 
         if not filtered:
@@ -818,10 +819,10 @@ class StatsPage:
         avg_val = None
         peak_val = None
         if avg_curve:
-            avg_val = sum(ys) / len(ys)
+            avg_val = sum(observed_values) / len(observed_values)
             avg_curve.setData([xs[0], xs[-1]], [avg_val, avg_val])
         if peak_curve:
-            peak_val = max(ys)
+            peak_val = max(observed_values)
             peak_curve.setData([xs[0], xs[-1]], [peak_val, peak_val])
 
         if plot_widget is not None:

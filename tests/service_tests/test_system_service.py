@@ -204,7 +204,8 @@ def test_get_system_stats_builds_payload_with_fallbacks(monkeypatch):
     assert stats["cpu"] == 22.3
     assert stats["cpu_clock"] == 3201.0
     assert stats["cpu_max_clock"] == 4800.5
-    assert stats["gpu_fan"] == 40.0
+    assert stats["gpu_fan"] is None
+    assert stats["gpu_fan_percent"] == 40.0
     assert stats["ram_virtual_percent"] == 12.6
     assert stats["disk_active_time"] == 33.3
     assert stats["disk_io_snapshot"] == {"snap": 1}

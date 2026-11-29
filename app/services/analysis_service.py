@@ -1,7 +1,5 @@
 import json
 import re
-import urllib.error
-import urllib.request
 from datetime import datetime, timedelta
 from html import escape
 
@@ -11,25 +9,16 @@ from PySide6.QtPrintSupport import QPrinter
 
 from app.services.database_service import get_daily_averages, get_recent_stats, save_analysis_report_history
 from app.services.settings_service import report_export_history_enabled
+from app.services import ai_provider_service as ai
 from app.services.utilities import avg, to_datetime
-
-AI_COOLDOWN_HOURS = 24 # demo purposes
-
-
-AI_COOLDOWN_HOURS_BY_RANGE = {
-    "7d": AI_COOLDOWN_HOURS,
-    "30d": AI_COOLDOWN_HOURS,#*7, changed for demo purposes
-    "6m": AI_COOLDOWN_HOURS,#*30, # longer cooldown for 6 month analysis since it looks at medium term trends
-    "1y": AI_COOLDOWN_HOURS,#*30, # longer cooldown for 1 year analysis since it looks at long term trends
-}
-
+from app.services.telemetry_store import read_analysis_buckets, read_legacy_daily_points
+from app.services.telemetry_statistics import METRICS, SAMPLE_SECONDS, merge_summaries, percentile
 
 class AnalysisService:
     analysis_keys = ("cpu_usage", "gpu_usage", "ram_usage", "disk_usage", "cpu_temp", "gpu_temp")
-    AI_LAMBDA_URL = "https://16hmjw5fbe.execute-api.eu-west-1.amazonaws.com/analysis"
 
-    CPU_TEMP_HIGH_C = 65
-    GPU_TEMP_HIGH_C = 65
+    CPU_TEMP_HIGH_C = METRICS["cpu_temp"][2]
+    GPU_TEMP_HIGH_C = METRICS["gpu_temp"][2]
     RAM_USAGE_HIGH_PERCENT = 85
     DISK_GROWTH_HIGH_PERCENT = 2.5
 
@@ -56,6 +45,8 @@ class AnalysisService:
 
     def range_key(self, range_text):
         text = range_text.strip().lower()
+        if "hour" in text:
+            return "24h" if "24" in text else "1h"
         if "7" in text:
             return "7d"
         if "30" in text:
@@ -76,22 +67,38 @@ class AnalysisService:
             return "storage"
         return "all"
 
+    def range_bounds(self, range_key, now=None):
+        now = now or datetime.now()
+        hour = now.replace(minute=0, second=0, microsecond=0)
+        if range_key in ("1h", "24h"):
+            start = hour - timedelta(hours=23 if range_key == "24h" else 0)
+        else:
+            days = {"7d": 7, "30d": 30, "6m": 183, "1y": 365}.get(range_key, 7)
+            start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
+        return start, hour + timedelta(hours=1)
+
     def load_series(self, range_text, metric_text):
         range_key = self.range_key(range_text)
-        metric_key = self.metric_key(metric_text)
-
         points = self.range_points(range_key)
         display_points, x_axis_title = self.plot_points(points, range_key)
-
-        keys = self.metric_list(metric_key)
-
-        return {
-            "points": display_points,
-            "keys": keys,
-            "x_axis_title": x_axis_title,
-            "range_key": range_key,
-            "min_points": self.min_points(range_key),
-        }
+        summaries = [point["_summary"] for point in points if "_summary" in point]
+        result = {"points": display_points, "keys": self.metric_list(self.metric_key(metric_text)),
+                  "x_axis_title": x_axis_title, "range_key": range_key, "min_points": 1}
+        now = datetime.now()
+        start, end = self.range_bounds(range_key, now)
+        statistics = merge_summaries(summaries)
+        span = max(1, (now - start).total_seconds())
+        observed = min(span, statistics["sample_count"] * SAMPLE_SECONDS)
+        result.update(statistics=statistics, observed_seconds=observed,
+                      coverage=observed / span, generated_at=now,
+                      period_start=start, period_end=end,
+                      data_revision=f"{statistics.get('last_ts', 0)}:{statistics['sample_count']}")
+        previous = read_analysis_buckets(start - (end - start), start) if summaries else []
+        result["previous_statistics"] = merge_summaries(row["summary"] for row in previous)
+        result["enough_data"] = statistics["sample_count"] >= 100 and any(
+            statistics["metrics"].get(key, {}).get("count", 0) >= 100 for key in result["keys"])
+        result["legacy_days"] = sum(bool(point.get("legacy_average_only")) for point in points)
+        return result
 
     def min_points(self, range_key):
         required = {
@@ -102,9 +109,116 @@ class AnalysisService:
         }
         return required.get(range_key, 2)
 
-    def ai_cooldown_hours(self, range_text):
-        range_key = self.range_key(range_text)
-        return AI_COOLDOWN_HOURS_BY_RANGE.get(range_key, AI_COOLDOWN_HOURS)
+    def findings(self, series):
+        """Explain measured signals without claiming unobserved causes."""
+        statistics = series.get("statistics", {})
+        metrics = statistics.get("metrics", {})
+        previous = series.get("previous_statistics", {}).get("metrics", {})
+        focus = set(series.get("keys", self.analysis_keys))
+        findings = []
+        confidence = "Good observed coverage" if series.get("coverage", 0) >= 0.25 else "Limited coverage"
+
+        def add(title, evidence, action, severity="warning", quality=None):
+            findings.append(dict(title=title, evidence=evidence, action=action, severity=severity,
+                                 confidence=quality or confidence))
+
+        if not statistics.get("sample_count"):
+            add("Collecting data", "Only historical daily averages are available; sample counts and peaks were not recorded." if series.get("legacy_days") else "No observations are available for this period.",
+                "Enable monitoring and return after several minutes.", "info", "Insufficient data")
+            return findings
+        missing = [key.replace("_", " ") for key in focus if not metrics.get(key, {}).get("count")]
+        if missing:
+            add("Unavailable sensors", ", ".join(sorted(missing)),
+                "These measurements are excluded; check hardware sensor support.", "info", "Unavailable")
+        if series.get("coverage", 0) < 0.1:
+            add("Partial observation", f"Approximately {series.get('observed_seconds', 0) / 3600:.1f} hours observed; "
+                f"{series.get('coverage', 0):.1%} of the selected period.",
+                "Keep monitoring during representative workloads. Offline time is unknown.", "info", "Limited coverage")
+
+        for key in ("cpu_temp", "gpu_temp", "ram_usage", "disk_usage", "cpu_usage", "gpu_usage"):
+            item = metrics.get(key, {})
+            if key not in focus or not item.get("count"):
+                continue
+            count, high = item["count"], item["high_count"]
+            if not high:
+                continue
+            warning, critical = METRICS[key][2:]
+            fraction = high / count
+            temp = key.endswith("_temp")
+            threshold_text = self.temp_text(self.monitoring_service.convert_temperature(warning)) if temp else f"{warning}%"
+            peak_text = self.temp_text(self.monitoring_service.convert_temperature(item["max"])) if temp else f"{item['max']:.1f}%"
+            title, action = {
+                "cpu_temp": ("CPU temperature excursions", "Inspect airflow and fan behaviour if this recurs; temperature alone does not confirm throttling."),
+                "gpu_temp": ("GPU temperature excursions", "Check GPU cooling under the affected workload; confirm clocks or throttling indicators before diagnosing throttling."),
+                "ram_usage": ("Memory pressure signal", "Inspect memory-heavy applications and available memory; high allocation alone does not establish paging."),
+                "disk_usage": ("Storage capacity pressure", "Review large files or run a selective cleanup; capacity is separate from disk I/O performance."),
+                "cpu_usage": ("CPU frequently busy", "Compare with the workload and inspect active processes; high utilisation can be expected."),
+                "gpu_usage": ("GPU frequently busy", "Compare with the workload and VRAM use; high GPU utilisation can be expected."),
+            }[key]
+            severity = "warning" if fraction >= 0.05 else "info"
+            if key not in ("cpu_usage", "gpu_usage") and fraction >= 0.1 and item["max"] >= critical:
+                severity = "critical"
+            add(title, f"{fraction:.1%} of valid readings at or above {threshold_text}; "
+                f"approximately {high * SAMPLE_SECONDS / 60:.1f} sampled minutes; observed peak {peak_text}.", action, severity)
+
+        if "gpu_usage" in focus:
+            vram = metrics.get("gpu_memory_usage", {})
+            if vram.get("count") and vram["high_count"] / vram["count"] >= 0.05:
+                add("VRAM pressure signal", f"VRAM reached {vram['max']:.1f}% utilisation.",
+                    "Review texture settings or GPU-heavy applications for the affected workload.")
+        if "ram_usage" in focus:
+            available = metrics.get("ram_available_bytes", {})
+            if available.get("count"):
+                add("Available memory", f"Lowest observed available memory: {available['min'] / 1024**3:.2f} GiB.",
+                    "Compare low availability with memory usage during slowdowns.", "info")
+
+        disk = metrics.get("disk_usage", {})
+        if "disk_usage" in focus and disk.get("count", 0) >= 2:
+            change = disk["last"] - disk["first"]
+            days = max(1 / 24, (disk["last_ts"] - disk["first_ts"]) / 86400)
+            if change >= 2.5:
+                add("Storage growth", f"Used capacity increased {change:.1f} percentage points over {days:.1f} observed calendar days.",
+                    "Review storage growth and cleanup history. A capacity forecast needs a longer consistent trend.")
+            free = metrics.get("disk_free_bytes", {})
+            if free.get("count"):
+                add("Free storage", f"Last observed free space: {free['last'] / 1024**3:.1f} GiB.",
+                    "Use the cleanup page to inspect reclaimable files.", "info")
+
+        for key in sorted(focus):
+            item, baseline = metrics.get(key, {}), previous.get(key, {})
+            if item.get("count", 0) < 100 or baseline.get("count", 0) < 100:
+                continue
+            delta = item["sum"] / item["count"] - baseline["sum"] / baseline["count"]
+            if abs(delta) < (5 if key.endswith("_temp") else 10):
+                continue
+            change = delta * 9 / 5 if key.endswith("_temp") and self.monitoring_service.get_temperature_unit() == "F" else delta
+            unit = self.monitoring_service.get_temp_unit_label() if key.endswith("_temp") else "percentage points"
+            add(f"{key.replace('_', ' ').title()} changed", f"Observed average changed {change:+.1f} {unit} versus the preceding equal-length period.",
+                "Compare workloads and observation coverage before attributing a cause.", "info")
+
+        if not any(f["severity"] in ("warning", "critical") for f in findings):
+            add("No sustained concern established", "No frequent threshold exceedance was found in the available readings.",
+                "Continue monitoring; unavailable sensors and unobserved time cannot be assessed.", "info")
+        priority = {"critical": 0, "warning": 1, "info": 2}
+        return sorted(findings, key=lambda f: priority[f["severity"]])
+
+    def measurement_rows(self, series):
+        rows = []
+        metrics = series.get("statistics", {}).get("metrics", {})
+        for key in series.get("keys", self.analysis_keys):
+            item = metrics.get(key, {})
+            if not item.get("count"):
+                rows.append((key.replace("_", " ").title(), "Unavailable", "—", "—", "0"))
+                continue
+            def formatted(value):
+                if value is None:
+                    return "—"
+                return self.temp_text(self.monitoring_service.convert_temperature(value)) if key.endswith("_temp") else f"{value:.1f}%"
+            p95 = percentile(item)
+            rows.append((key.replace("_", " ").title(), formatted(item["sum"] / item["count"]),
+                         "≈ " + formatted(p95) if p95 is not None else "Unavailable",
+                         formatted(item["max"]), f"{item['count']:,}"))
+        return rows
 
     def summary_labels(self, series):
         stats = self.series_info(series)
@@ -124,10 +238,12 @@ class AnalysisService:
         return {
             "cpu": f"Average CPU Temperature: {cpu_temp_text} | Average GPU Temperature: {gpu_temp_text}",
             "ram": f"Average RAM Usage: {ram_text}",
-            "disk": f"Average Disk Usage: {disk_text}",
+            "disk": f"Disk usage change: {disk_text.replace('%', ' percentage points')}",
         }
 
     def analysis_rules(self, series):
+        if "statistics" in series:
+            return [f"{finding['title']}: {finding['evidence']}" for finding in self.findings(series)]
         stats = self.series_info(series)
         rules = []
 
@@ -145,6 +261,9 @@ class AnalysisService:
         return rules
 
     def recommendation_rows(self, series):
+        if "statistics" in series:
+            return [(f["title"], f["severity"].title(), f["evidence"], f["confidence"], f["action"])
+                    for f in self.findings(series)]
         stats = self.series_info(series)
         points = series.get("points", [])
 
@@ -291,73 +410,29 @@ class AnalysisService:
         return rows
 
     def range_points(self, range_key):
-        range_days = {
-            "7d": 7,
-            "30d": 30,
-            "6m": 183,
-            "1y": 365,
-        }
-        days = range_days.get(range_key, 7)
-        start_dt = (datetime.now() - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
-
-        merged = {}
-
-        for (date_str,
-            avg_cpu_usage,
-            avg_cpu_temp,
-            avg_gpu_usage,
-            avg_gpu_temp,
-            _avg_cpu_fan,
-            _avg_gpu_fan,
-            avg_ram_usage,
-            avg_disk_usage,
-        ) in get_daily_averages():
-            ts = datetime.strptime(date_str, "%Y-%m-%d")
-            if ts < start_dt:
-                continue
-            merged[ts.date()] = {
-                "ts": ts,
-                "cpu_usage": avg_cpu_usage,
-                "gpu_usage": avg_gpu_usage,
-                "ram_usage": avg_ram_usage,
-                "disk_usage": avg_disk_usage,
-                "cpu_temp": self.monitoring_service.convert_temperature(avg_cpu_temp) if avg_cpu_temp is not None else None,
-                "gpu_temp": self.monitoring_service.convert_temperature(avg_gpu_temp) if avg_gpu_temp is not None else None,
-            }
-
-        raw_points = []
-        for row in get_recent_stats(hours=24 * days):
-            _, ts_raw, cpu, cpu_temp, _, gpu, gpu_temp, _, ram, disk = row
-            ts = to_datetime(ts_raw)
-            if ts < start_dt:
-                continue
-            raw_points.append(
-                {
-                    "ts": ts,
-                    "cpu_usage": cpu,
-                    "gpu_usage": gpu,
-                    "ram_usage": ram,
-                    "disk_usage": disk,
-                    "cpu_temp": self.monitoring_service.convert_temperature(cpu_temp) if cpu_temp is not None else None,
-                    "gpu_temp": self.monitoring_service.convert_temperature(gpu_temp) if gpu_temp is not None else None,
-                }
-            )
-
-        for row in self.aggregate(raw_points, "day", "%a"):
-            merged[row["period_key"]] = {
-                "ts": row["ts"],
-                "cpu_usage": row["cpu_usage"],
-                "gpu_usage": row["gpu_usage"],
-                "ram_usage": row["ram_usage"],
-                "disk_usage": row["disk_usage"],
-                "cpu_temp": row["cpu_temp"],
-                "gpu_temp": row["gpu_temp"],
-            }
-
-        return [merged[key] for key in sorted(merged.keys())]
+        start, end = self.range_bounds(range_key)
+        points = []
+        for bucket in read_analysis_buckets(start, end, bucket_seconds=60 if range_key == "1h" else 900 if range_key == "24h" else 3600):
+            summary = bucket["summary"]
+            point = {"ts": bucket["ts"], "_summary": summary}
+            for key in self.analysis_keys:
+                item = summary.get("metrics", {}).get(key, {})
+                value = item["sum"] / item["count"] if item.get("count") else None
+                point[key] = self.monitoring_service.convert_temperature(value) if key.endswith("_temp") else value
+            points.append(point)
+        if range_key not in ("1h", "24h"):
+            represented = {point["ts"].date() for point in points}
+            for legacy in read_legacy_daily_points(start, end):
+                if legacy["ts"].date() not in represented:
+                    for key in ("cpu_temp", "gpu_temp"):
+                        legacy[key] = self.monitoring_service.convert_temperature(legacy[key]) if legacy[key] is not None else None
+                    points.append(legacy)
+        return sorted(points, key=lambda point: point["ts"])
 
     def plot_points(self, points, range_key):
         range_config = {
+            "1h": ("minute", "%H:%M", "Time"),
+            "24h": ("quarter_hour", "%d %b %H:%M", "Time"),
             "7d": ("day", "%a", "Day"),
             "30d": ("day", "%d %b", "Date"),
             "6m": ("month", "%b %Y", "Month"),
@@ -388,8 +463,11 @@ class AnalysisService:
                     "disk_usage": [],
                     "cpu_temp": [],
                     "gpu_temp": [],
+                    "_summaries": [],
                 },
             )
+            if "_summary" in row:
+                bucket["_summaries"].append(row["_summary"])
             for key in self.analysis_keys:
                 value = row.get(key)
                 if value is not None:
@@ -411,9 +489,22 @@ class AnalysisService:
                     "gpu_temp": avg(bucket["gpu_temp"]),
                 }
             )
+            if bucket["_summaries"]:
+                merged = merge_summaries(bucket["_summaries"])
+                for key in self.analysis_keys:
+                    item = merged["metrics"].get(key, {})
+                    value = item["sum"] / item["count"] if item.get("count") else None
+                    result[-1][key] = self.monitoring_service.convert_temperature(value) if key.endswith("_temp") else value
         return result
 
     def period_slot(self, ts, period):
+        if period in ("minute", "quarter_hour"):
+            step = 15 if period == "quarter_hour" else 1
+            slot = ts.replace(minute=ts.minute // step * step, second=0, microsecond=0)
+            return slot, slot
+        if period == "hour":
+            hour = ts.replace(minute=0, second=0, microsecond=0)
+            return hour, hour
         if period == "month":
             return (ts.year, ts.month), datetime(ts.year, ts.month, 1)
         if period == "week":
@@ -448,6 +539,20 @@ class AnalysisService:
         return metric_map.get(metric_key, metric_map["all"])
 
     def series_info(self, series):
+        if "statistics" in series:
+            metrics = series["statistics"].get("metrics", {})
+            def value(key, field):
+                item = metrics.get(key, {})
+                result = (item["sum"] / item["count"] if item.get("count") else None) if field == "avg" else item.get(field)
+                return self.monitoring_service.convert_temperature(result) if key.endswith("_temp") else result
+            disk = metrics.get("disk_usage", {})
+            return {"cpu_temp_avg": value("cpu_temp", "avg"), "gpu_temp_avg": value("gpu_temp", "avg"),
+                    "cpu_temp_peak": value("cpu_temp", "max"), "cpu_temp_min": value("cpu_temp", "min"),
+                    "gpu_temp_peak": value("gpu_temp", "max"), "gpu_temp_min": value("gpu_temp", "min"),
+                    "cpu_usage_peak": value("cpu_usage", "max"), "gpu_usage_peak": value("gpu_usage", "max"),
+                    "ram_avg": value("ram_usage", "avg"), "ram_peak": value("ram_usage", "max"),
+                    "disk_peak": value("disk_usage", "max"), "disk_min": value("disk_usage", "min"),
+                    "disk_change": disk["last"] - disk["first"] if disk.get("count", 0) >= 2 else None}
         cpu_temp_vals = self.vals(series, "cpu_temp")
         gpu_temp_vals = self.vals(series, "gpu_temp")
         cpu_usage_vals = self.vals(series, "cpu_usage")
@@ -492,6 +597,9 @@ class AnalysisService:
 
         latest = points_celsius[-1] if points_celsius else {}
         first = points_celsius[0] if points_celsius else {}
+        if "statistics" in series:
+            latest = {key: item.get("last") for key, item in series["statistics"]["metrics"].items()}
+            first = {key: item.get("first") for key, item in series["statistics"]["metrics"].items()}
 
         deltas = {}
         for key in ("cpu_usage", "gpu_usage", "ram_usage", "disk_usage", "cpu_temp", "gpu_temp"):
@@ -518,13 +626,19 @@ class AnalysisService:
             "metric_focus": metric_text,
             "range_key": series.get("range_key", self.range_key(range_text)),
             "range_days": {
+                "1h": 1 / 24,
+                "24h": 1,
                 "7d": 7,
                 "30d": 30,
                 "6m": 183,
                 "1y": 365,
             }.get(series.get("range_key", self.range_key(range_text)), 7),
             "temperature_unit": "C",
-            "sample_count": len(points),
+            "sample_count": series.get("statistics", {}).get("sample_count", len(points)),
+            "coverage_fraction": series.get("coverage"),
+            "observed_hours_estimate": series.get("observed_seconds", 0) / 3600,
+            "data_revision": series.get("data_revision"),
+            "observation_note": "Durations are sampling estimates; gaps are unobserved. No process or confirmed throttling data is available.",
             "latest_snapshot": {
                 "cpu_usage": latest.get("cpu_usage"),
                 "gpu_usage": latest.get("gpu_usage"),
@@ -578,12 +692,20 @@ class AnalysisService:
         summary_cpu,
         summary_ram,
         summary_disk,
+        measurements=None,
     ):
         trend_items = "".join(f"<li>{escape(item)}</li>" for item in trend_alerts)
         recommendation_rows = "".join(
             f"<tr><td>{escape(row[0])}</td><td>{escape(row[1])}</td><td>{escape(row[2])}</td><td>{escape(row[3])}</td><td>{escape(row[4])}</td></tr>"
             for row in recommendations
         )
+
+        measurements_html = ""
+        if measurements:
+            values = "".join("<tr>" + "".join(f"<td>{escape(str(value))}</td>" for value in row) + "</tr>" for row in measurements)
+            measurements_html = ("<section><h2>Observed measurements</h2><p>Percentiles use 1 degree Celsius or one-percentage-point histogram bins. "
+                                 "Time estimates use nominal 3-second samples. Unobserved time and unknown historical peaks are excluded.</p>"
+                                 "<table><tr><th>Metric</th><th>Average</th><th>Approx. 95th percentile</th><th>Peak</th><th>Valid readings</th></tr>" + values + "</table></section>")
 
         ai_section = ""
         if ai_text:
@@ -645,6 +767,7 @@ class AnalysisService:
                 </table>
             </section>
 
+            {measurements_html}
             {ai_section}
         </body>
         </html>
@@ -676,6 +799,7 @@ class AnalysisService:
         summary_ram,
         summary_disk,
         ai_included,
+        measurements=None,
     ):
         html = self.build_report_html(
             generated_at=generated_at,
@@ -687,6 +811,7 @@ class AnalysisService:
             summary_cpu=summary_cpu,
             summary_ram=summary_ram,
             summary_disk=summary_disk,
+            measurements=measurements,
         )
         self.write_pdf_report(path, html)
 
@@ -699,68 +824,10 @@ class AnalysisService:
                 timestamp=generated_at,
             )
 
-    def run_ai(self, endpoint_url, telemetry_payload, timeout=60):
-        body = json.dumps(telemetry_payload).encode("utf-8")
-        req = urllib.request.Request(
-            url=endpoint_url,
-            data=body,
-            headers={
-                "Content-Type": "application/json",
-                "User-Agent": "SeeSyst/1.0",
-                "x-app-client": "seesyst-v1",
-            },
-            method="POST",
-        )
-
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as response:
-                raw_body = response.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            error_body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(
-                f"AI service returned an error (HTTP {exc.code}). Please try again later."
-                f"\nDetails: {error_body[:400]}"
-            ) from exc
-        except urllib.error.URLError as exc:
-            reason = str(exc.reason)
-            reason_lower = reason.lower()
-            if "timed out" in reason_lower:
-                raise RuntimeError(
-                    "Could not get an AI response: request timed out. "
-                    "Please check your internet connection and try again."
-                ) from exc
-            raise RuntimeError(
-                "Could not get an AI response: possible no internet connection. "
-                "Please check your internet connection and try again."
-            ) from exc
-
-        analysis_text = self.parse_response(raw_body)
-        if not analysis_text:
-            raise RuntimeError("AI endpoint response did not include an analysis field.")
-        return analysis_text.strip()
-
-    def parse_response(self, raw_body):
-        try:
-            payload = json.loads(raw_body)
-        except json.JSONDecodeError:
-            return raw_body.strip()
-
-        if isinstance(payload, dict):
-            analysis = payload.get("analysis")
-            if isinstance(analysis, str):
-                return analysis
-
-            body = payload.get("body")
-            if isinstance(body, str):
-                try:
-                    nested = json.loads(body)
-                except json.JSONDecodeError:
-                    nested = None
-                if isinstance(nested, dict) and isinstance(nested.get("analysis"), str):
-                    return nested["analysis"]
-            elif isinstance(body, dict) and isinstance(body.get("analysis"), str):
-                return body["analysis"]
-        return ""
+    def run_ai(self, telemetry_payload, config=None, api_key=None, timeout=30):
+        config = config if config is not None else ai.load_config()
+        key = api_key if api_key is not None else ai.get_api_key(config)
+        return ai.analyse(config, key, telemetry_payload, timeout)
 
     def split_sections(self, analysis_text):
         sections = {

@@ -1,4 +1,5 @@
 from PySide6.QtCore import QSettings
+from app.pages.ai_settings_panel import AISettingsPanel
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox, QSizePolicy
 from app.services.settings_service import (
@@ -23,11 +24,19 @@ class SettingsPage:
     def __init__(self, ui, monitoring_service, is_production: bool, clear_monitoring_cache=None, clear_analysis_cache=None):
         self.ui = ui
         self.monitoring_service = monitoring_service
+        if getattr(monitoring_service, "background", False):
+            monitoring_service.data_cleared.connect(self.on_data_deleted)
+
         self.is_production = is_production
         self.clear_monitoring_cache = clear_monitoring_cache
         self.clear_analysis_cache = clear_analysis_cache
         self.settings = QSettings("SeeSyst", "SeeSyst")
         self.setup_settings_controls()
+        self.ai_panel = AISettingsPanel(self.ui.settings_page)
+        self.ui.verticalLayout_39.insertWidget(1, self.ai_panel)
+
+    def shutdown(self):
+        self.ai_panel.shutdown()
 
     def setup_settings_controls(self):
         self.load_settings()
@@ -267,6 +276,12 @@ class SettingsPage:
         )
         self.update_pause_monitoring_button()
 
+    def on_data_deleted(self):
+        for callback in (getattr(self, "clear_monitoring_cache", None), getattr(self, "clear_analysis_cache", None)):
+            if callable(callback):
+                callback()
+        QMessageBox.information(self.ui.settings_page, "Delete All Data", "All saved monitoring and history data has been deleted.")
+
     def on_delete_all_data_clicked(self):
         has_data_to_delete = getattr(self.monitoring_service, "has_data_to_delete", None)
         if callable(has_data_to_delete) and not has_data_to_delete():
@@ -307,7 +322,10 @@ class SettingsPage:
             return
 
         try:
-            delete_all()
+            result = delete_all()
+            if result is False:
+                # The worker emits data_cleared only after the transaction commits.
+                return
             clear_monitoring_cache = getattr(self, "clear_monitoring_cache", None)
             if callable(clear_monitoring_cache):
                 clear_monitoring_cache()

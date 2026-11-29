@@ -30,7 +30,7 @@ class Ui_MainWindow(object):
         if not MainWindow.objectName():
             MainWindow.setObjectName(u"MainWindow")
         MainWindow.resize(1589, 867)
-        MainWindow.setMinimumSize(QSize(1014, 811))
+        MainWindow.setMinimumSize(QSize(1014, 700))
         font = QFont()
         font.setBold(False)
         MainWindow.setFont(font)
@@ -4002,7 +4002,7 @@ class Ui_MainWindow(object):
         self.health_score_value.setText(QCoreApplication.translate("MainWindow", u"92 / 100", None))
         self.storage_summary_card.setProperty(u"card", QCoreApplication.translate("MainWindow", u"card", None))
         self.storage_summary_card_title.setText(QCoreApplication.translate("MainWindow", u"Storage & Alerts", None))
-        self.disk_space_label.setText(QCoreApplication.translate("MainWindow", u"Disk Free:", None))
+        self.disk_space_label.setText(QCoreApplication.translate("MainWindow", u"Disk Used:", None))
         self.disk_space_value.setText(QCoreApplication.translate("MainWindow", u"\u2014 GB", None))
         self.active_alerts_label.setText(QCoreApplication.translate("MainWindow", u"Active Alerts:", None))
         self.active_alerts_value.setText(QCoreApplication.translate("MainWindow", u"0", None))

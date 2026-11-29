@@ -207,9 +207,10 @@ class DashPage:
     def refresh_dashboard(self):
         self.update_greeting()
         self.update_plots()
-        self.update_summary_cards()
+        payload = self.dashboard_service.get_summary_payload()
+        self.update_summary_cards(payload)
         self.update_hardware_profile()
-        self.update_lists()
+        self.update_lists(payload)
 
     def update_plots(self):
         plot_data = self.dashboard_service.get_plot_data()
@@ -227,13 +228,13 @@ class DashPage:
         vb.setLimits(xMin=min_x, xMax=max_x, minXRange=60.0, maxXRange=span * 1.1)
         self.resources_plot.setXRange(min_x, max_x, padding=0.02)
 
-    def update_summary_cards(self):
-        payload = self.dashboard_service.get_summary_payload()
+    def update_summary_cards(self, payload=None):
+        payload = payload if payload is not None else self.dashboard_service.get_summary_payload()
         latest = self.dashboard_service.latest_stats or {}
         active_alerts = self.get_active_alerts(latest)
 
         self.ui.overall_health_value.setText(payload["status"])
-        self.ui.health_score_value.setText(f"{payload['score']}/100")
+        self.ui.health_score_value.setText(f"{payload['score']}/100" if latest else "Unavailable")
         self.ui.disk_space_value.setText(payload["disk_text"])
         self.ui.active_alerts_value.setText(str(len(active_alerts)))
         self.ui.dashboard_trend_summary_text.setText(payload["trend_text"])
@@ -269,8 +270,8 @@ class DashPage:
         )
         self.ui.motherboard_value.setText(latest.get("motherboard_name") or "Unavailable")
 
-    def update_lists(self):
-        payload = self.dashboard_service.get_summary_payload()
+    def update_lists(self, payload=None):
+        payload = payload if payload is not None else self.dashboard_service.get_summary_payload()
         self.populate_list(self.ui.system_health_breakdown_list, payload["breakdown"])
         self.create_alerts_list(self.get_active_alerts(self.dashboard_service.latest_stats or {}))
 

@@ -43,7 +43,7 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("SeeSyst", "SeeSyst")
 
         # background monitoring always running
-        self.monitoring_service = MonitoringService(auto_start=False)
+        self.monitoring_service = MonitoringService(auto_start=False, require_consent=True)
         self.alert_service = AlertService()
 
         # pages
@@ -80,6 +80,9 @@ class MainWindow(QMainWindow):
             clear_analysis_cache=clear_analysis_cache,
         )
 
+        if hasattr(self.settings_page, "ai_panel"):
+            self.settings_page.ai_panel.configuration_changed.connect(self.analysis_page.on_ai_configuration_changed)
+
         if self.is_production:
             # system tray setup (only in production)
             self.setup_system_tray(icon_path)
@@ -97,7 +100,11 @@ class MainWindow(QMainWindow):
             self.start_monitoring()
         else:
             self.request_telemetry_consent()
-        debug_list_sensors()  # log sensor info on startup for easier debugging of hardware support issues
+        if hasattr(self.monitoring_service, "collection_failed"):
+            self.monitoring_service.collection_failed.connect(
+                lambda error: self.statusBar().showMessage(f"Monitoring unavailable: {error}", 0))
+            self.monitoring_service.stats_updated.connect(lambda _stats: self.statusBar().clearMessage())
+        QApplication.instance().aboutToQuit.connect(self.shutdown_workers)
 
     def telemetry_consent_granted(self):
         if ALWAYS_CONSENT_PROMPT:
@@ -141,6 +148,12 @@ class MainWindow(QMainWindow):
         return False
 
     def start_monitoring(self):
+        grant = getattr(self.monitoring_service, "grant_consent", None)
+        if callable(grant):
+            paused = str(self.settings.value("monitoring/paused", False)).lower() in ("true", "1", "yes")
+            grant(resume=not paused)
+            self.settings_page.update_pause_monitoring_button()
+            return
         resume = getattr(self.monitoring_service, "resume_monitoring", None)
         if callable(resume):
             resume()
@@ -267,9 +280,16 @@ class MainWindow(QMainWindow):
                     return
         super().changeEvent(event)
 
+    def shutdown_workers(self):
+        for component in (getattr(self, "analysis_page", None), getattr(self, "cleanup_page", None), getattr(self, "settings_page", None), getattr(self, "monitoring_service", None)):
+            shutdown = getattr(component, "shutdown", None)
+            if callable(shutdown):
+                shutdown()
+
     def closeEvent(self, event):
         # in development mode always close normally
         if not self.is_production or self.force_close:
+            self.shutdown_workers()
             event.accept()
             return
 
@@ -285,6 +305,7 @@ class MainWindow(QMainWindow):
                 )
                 self.first_minimize = False
         else:
+            self.shutdown_workers()
             event.accept()
 
     def quit_application(self):

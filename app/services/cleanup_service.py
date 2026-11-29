@@ -83,7 +83,6 @@ def scan_cleanup_targets(targets, cancel_check=None):
                         "category": category,
                     }
                 )
-                time.sleep(SCAN_DELAY)
 
     return results
 
@@ -119,7 +118,6 @@ def clean_cleanup_entries(entries, progress_callback=None, cancel_check=None):
                 removed += 1
                 size_deleted += size
                 rows_to_delete.append(int(row))
-                time.sleep(CLEAN_DELAY)
             elif path:
                 failed_entries.append(
                     {

@@ -464,6 +464,7 @@ def test_on_cleanup_finished_reports_partial_cleanup_and_keeps_remaining_rows(mo
 
 
 def test_on_cleanup_finished_marks_failed_rows_as_skipped(monkeypatch):
+    monkeypatch.setattr(cleanup_page, "update_cleanup_deleted", lambda *_args: None)
     page = make_page_for_flow_tests(ui=DummyUi())
     page.clean_worker = DummyWorker(cancelled=False)
     page.last_scan_id = 7
