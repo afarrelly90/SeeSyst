@@ -19,6 +19,20 @@ function Write-Result([string]$state, [string]$message) {
     [IO.File]::WriteAllText($resultPath, ($result | ConvertTo-Json -Compress), $encoding)
 }
 
+function Get-Sha256([string]$path) {
+    # Windows PowerShell can inherit PowerShell 7's module path from a launcher.
+    # Use .NET directly so verification does not depend on module discovery.
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    $stream = $null
+    try {
+        $stream = [IO.File]::OpenRead($path)
+        return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        if ($null -ne $stream) { $stream.Dispose() }
+        $algorithm.Dispose()
+    }
+}
+
 try {
     if ([IO.Path]::GetFileName($PlanPath) -ne 'plan.json' -or
         [IO.Path]::GetFileName($stage) -notmatch '^[0-9a-f]{32}$') {
@@ -40,7 +54,7 @@ try {
     if (-not [string]::Equals($parentPath, $target, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'The target does not match the running application.'
     }
-    $actualHash = (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash
+    $actualHash = Get-Sha256 $download
     if (-not [string]::Equals($actualHash, $plan.sha256, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Update checksum verification failed.'
     }
@@ -54,7 +68,7 @@ try {
     # portable executable is on another drive than the protected staging area.
     $candidate = Join-Path ([IO.Path]::GetDirectoryName($target)) ('.SeeSyst-' + [guid]::NewGuid().ToString('N') + '.new')
     [IO.File]::Copy($download, $candidate, $false)
-    if (-not [string]::Equals((Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash, $plan.sha256, [StringComparison]::OrdinalIgnoreCase)) {
+    if (-not [string]::Equals((Get-Sha256 $candidate), $plan.sha256, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'The staged executable failed checksum verification.'
     }
     # The one-file bootloader can hold the executable briefly after its Python

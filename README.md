@@ -1,5 +1,7 @@
 # SeeSyst
 
+Current version: **1.0.1**
+
 SeeSyst is a desktop system monitoring and optimisation application for Windows, built with Python and PySide6 (PyQt).
 
 It combines:
@@ -108,6 +110,17 @@ Source checkouts can check release information but cannot replace the Python int
 
 GitHub Actions must be enabled and the release job must be allowed to write repository contents. No AWS service or additional release token is required; the workflow uses the repository's built-in `GITHUB_TOKEN`. If no stable Release has been published yet, the app reports that no newer published stable release is available. The first updater-enabled build needs to be distributed once; subsequent tagged releases can be installed from within the app.
 
+### Testing an update
+
+After both stable Releases and their Windows assets have been published:
+
+1. Download `SeeSyst-windows-x64.exe` from Release **v1.0.0** and run it. This baseline already includes the updater.
+2. Open **Settings > Application updates** and confirm the installed version is **1.0.0**.
+3. Select **Check now**. The app should offer **1.0.1**, or a newer stable version if one has since been published. A README edit or source commit by itself does not trigger an update.
+4. Select **Download update**, wait for verification, then select **Install & restart**.
+5. After restarting, confirm the installed version is **1.0.1**. Checking again should report no newer stable release, provided **v1.0.1** is still the latest Release.
+
+
 ## Development and verification
 
 Run `python -m pytest --cov=app --cov-report=term-missing --cov-fail-under=80`. Application-flow tests isolate telemetry databases and settings from your actual monitoring data. Integration tests cover migration, transactional writes, retention, weighted statistics, background collection, filter changes, and stale AI responses.
@@ -129,6 +142,3 @@ Run `python -m pytest --cov=app --cov-report=term-missing --cov-fail-under=80`. 
 
 ## Credits
 - LibreHardwareMonitor: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor
-
-## Author
-- Aaron Farrelly (X00203931)

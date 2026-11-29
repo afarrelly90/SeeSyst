@@ -37,6 +37,21 @@ def test_version_comparison_is_numeric_and_excludes_preview_tags(tag, newer):
     assert bool(updates.parse_release(release_data(tag), "1.9.0")) is newer
 
 
+@pytest.mark.parametrize("installed,offered", [("1.0.0", True), ("1.0.1", False), ("1.0.2", False)])
+def test_github_check_offers_the_privacy_release_only_to_older_builds(monkeypatch, installed, offered):
+    metadata = json.dumps(release_data("1.0.1")).encode("utf-8")
+    requested = []
+    def response(url):
+        requested.append(url)
+        return io.BytesIO(metadata)
+    monkeypatch.setattr(updates, "open_url", response)
+    release = updates.check_latest(current_version=installed, architecture="x64")
+    assert requested == [updates.LATEST_URL]
+    assert bool(release) is offered
+    if release:
+        assert release.version == "1.0.1"
+
+
 @pytest.mark.parametrize("field", ["draft", "prerelease"])
 def test_unpublished_or_prerelease_builds_are_never_offered(field):
     data = release_data()
@@ -147,7 +162,8 @@ def test_installer_is_a_hidden_process_and_does_not_use_shell_interpolation(tmp_
     assert captured["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
 
 
-def test_install_helper_validates_plan_and_hash_without_replacing_any_files(tmp_path):
+@pytest.mark.parametrize("without_hash_cmdlet", [False, True])
+def test_install_helper_validates_plan_and_hash_without_replacing_any_files(tmp_path, without_hash_cmdlet):
     stage = tmp_path / uuid4().hex
     stage.mkdir()
     payload = executable()
@@ -156,8 +172,16 @@ def test_install_helper_validates_plan_and_hash_without_replacing_any_files(tmp_
             "sha256": hashlib.sha256(payload).hexdigest(), "version": "1.1.0"}
     (stage / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
     script = Path(updates.__file__).resolve().parents[1] / "updater" / "install.ps1"
+    arguments = [str(script), "-PlanPath", str(stage / "plan.json"), "-ValidateOnly"]
+    if without_hash_cmdlet:
+        wrapper = tmp_path / "unavailable-cmdlet.ps1"
+        wrapper.write_text('''param([string]$Helper, [string]$Plan)
+function Get-FileHash { throw 'Get-FileHash is unavailable in this launcher environment.' }
+& $Helper -PlanPath $Plan -ValidateOnly
+''', encoding="utf-8")
+        arguments = [str(wrapper), "-Helper", str(script), "-Plan", str(stage / "plan.json")]
     command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
-               "-File", str(script), "-PlanPath", str(stage / "plan.json"), "-ValidateOnly"]
+               "-File", *arguments]
     checked = subprocess.run(command, capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
     assert checked.returncode == 0, checked.stderr.decode(errors="replace")
     assert not (stage / "ready").exists()
