@@ -1,0 +1,559 @@
+/* ============================================
+   SeeSyst BASE STYLES
+   ============================================ */
+
+/* -------- GLOBAL -------- */
+QWidget {
+    background-color: @bg;
+    color: @text;
+    font-family: 'Segoe UI';
+}
+
+/* Separators */
+QFrame[frameShape="HLine"],
+Line {
+    background-color: @secondary;
+    border: none;
+    height: .0625em;
+}
+
+QFrame[frameShape="VLine"],
+Line {
+    background-color: @secondary;
+    border: none;
+    width: .0625em;
+}
+
+
+/* -------- PAGES -------- */
+QWidget#dash_page,
+QWidget#monitoring_page,
+QWidget#settings_page,
+QWidget#cleanup_page,
+QWidget#analysis_page,
+QWidget#history_page {
+    background-color: @panel;
+}
+
+QWidget#dash_page QLabel {
+    background-color: transparent;
+}
+
+QGroupBox#monitoring_page:hover {
+    background-color: @bg;
+    border: .937em solid @secondary;
+}
+
+
+/* -------- MONITORING STAT FRAMES -------- */
+QFrame#cpu_frame,
+QFrame#gpu_frame,
+QFrame#ram_frame,
+QFrame#disk_frame {
+    border: .125em solid @border;
+    border-radius: .5em;
+    margin-top: .5em;
+    padding-top: .5em;
+    color: @text;
+}
+
+QFrame#cpu_frame:hover,
+QFrame#gpu_frame:hover,
+QFrame#ram_frame:hover,
+QFrame#disk_frame:hover {
+    border: .125em solid @primary;
+    border-radius: .5em;
+}
+
+QWidget#cpu_load_gauge {
+    qproperty-lineColor: @primary;
+    qproperty-pathColor: @secondary;
+    qproperty-textColor: @text;
+    qproperty-lineWidth: 10;
+    qproperty-pathWidth: 10;
+    qproperty-textRatio: 11;
+    qproperty-textFont: "Segoe UI";
+    qproperty-centerTextPrefix: "Load";
+}
+
+QWidget#gpu_load_gauge {
+    qproperty-lineColor: @primary;
+    qproperty-pathColor: @secondary;
+    qproperty-textColor: @text;
+    qproperty-lineWidth: 10;
+    qproperty-pathWidth: 10;
+    qproperty-textRatio: 11;
+    qproperty-textFont: "Segoe UI";
+    qproperty-centerTextPrefix: "Load";
+}
+
+
+
+/* ========== BUTTONS & INTERACTIONS ========== */
+
+/* Sidebar Buttons */
+QToolButton {
+    background-color: @secondary;
+    padding: .5em;
+    border-radius: .375em;
+    border: none;
+    font-weight: normal;
+}
+
+QToolButton::icon {
+    opacity: .6;
+}
+
+QToolButton:hover:!checked {
+    background-color: @primary;
+    color: @text;
+    opacity: 1;
+}
+
+QToolButton:hover::icon {
+    opacity: 1;
+}
+
+QToolButton:checked {
+    background-color: @primary;
+    color: @text;
+    font-weight: bold;
+}
+
+QToolButton:checked::icon {
+    opacity: 1;
+}
+
+QToolButton#delete_all_data_button {
+    background-color: @danger;
+    color: #ffffff;
+    border: .0625em solid #b52d2d;
+    border-radius: .375em;
+    padding: .437em .75em;
+    font-weight: bold;
+}
+
+QToolButton#delete_all_data_button:hover {
+    background-color: #ef5d5d;
+    color: #ffffff;
+}
+
+QToolButton#delete_all_data_button:pressed {
+    background-color: #b52d2d;
+    color: #ffffff;
+}
+
+QToolButton#delete_all_data_button:disabled {
+    background-color: @secondary;
+    color: @mutedtext;
+    border: .0625em solid @border;
+}
+
+QLabel#paused_hint_global {
+    color: @accent;
+    font-style: bold;
+    padding: .25em;
+}
+
+/* Push Buttons */
+QPushButton:pressed {
+    background-color: @primary;
+    color: @bg;
+    font-weight: bold;
+}
+
+QPushButton:hover {
+    background-color: @accent;
+    color: @bg;
+    font-weight: bold;
+}
+/* Dashboard Buttons */
+QPushButton#refresh_analysis_view_button,
+QPushButton#export_report_button,
+QWidget#dash_page QPushButton {
+    background-color: @primary;
+    color: @bg;
+    border: none;
+    border-radius: .375em;
+    padding: .4375em .75em;
+}
+
+/* ========== CONTAINERS & CARDS ========== */
+
+/* Card Frames */
+QFrame[card="true"],
+QFrame[card="True"],
+QFrame[card="card"] {
+    border: .0625em solid @border;
+    border-radius: .625em;
+}
+
+/* Dashboard List Widgets */
+QListWidget[dashlist="true"] {
+    border: none;
+    background-color: transparent;
+    padding: .125em;
+}
+
+QWidget#dash_page QListWidget {
+    border: none;
+    outline: 0;
+    padding: .25em;
+}
+
+QWidget#dash_page QListWidget::item {
+    padding: .375em .25em;
+}
+
+QWidget#dash_page QListWidget::item:hover {
+    background: transparent;
+    border: none;
+    color: @text;
+}
+
+
+
+/* Scan Button */
+QPushButton#scan_button:enabled {
+    background-color: @primary;
+    color: @bg;
+    font-weight: bold;
+    border: none;
+    border-radius: .25em;
+}
+
+QPushButton#scan_button:enabled:hover {
+    background-color: @accent;
+}
+
+QPushButton#scan_button:enabled:pressed {
+    background-color: @secondary;
+}
+
+QPushButton#scan_button:disabled {
+    background-color: @secondary;
+    color: @mutedtext;
+    border: none;
+    border-radius: .25em;
+}
+
+
+
+/* ========== FORM INPUTS ========== */
+
+/* Line Edit */
+QLineEdit {
+    background-color: @panel;
+    border: .0625em solid @border;
+    border-radius: .25em;
+    padding: .25em;
+    min-height: 2em;
+    color: @text;
+}
+
+/* ComboBox */
+QComboBox {
+    background-color: @panel;
+    border: .0625em solid @border;
+    border-radius: .25em;
+    padding: .25em;
+    color: @text;
+}
+
+
+QComboBox QAbstractItemView {
+    selection-background-color: @primary;
+    selection-color: @bg;
+}
+
+/* CheckBox */
+QCheckBox {
+    spacing: .5em;
+    color: @text;
+    border-color: @border;
+}
+
+QCheckBox::indicator {
+    width: 1em;
+    height: 1em;
+    border: .08em solid @border;
+    border-radius: .22em;
+    background-color: @bg;
+}
+
+QCheckBox::indicator:checked {
+    border: .08em solid @primary;
+    background-color: @primary;
+}
+
+QCheckBox::indicator:disabled {
+    border: .08em solid @mutedtext;
+    background-color: @panel;
+}
+
+/* RadioButton */
+QRadioButton::indicator {
+    width: .8em;
+    height: .8em;
+    border-radius: .5em;
+}
+
+QRadioButton::indicator:checked {
+    background-color: @primary;
+    border: .125em solid @primary;
+}
+
+QRadioButton::indicator:unchecked {
+    background-color: @panel;
+    border: .125em solid @border;
+}
+
+
+
+/* ========== DATA DISPLAYS ========== */
+
+/* Progress Bar */
+QProgressBar {
+    background-color: @panel;
+    border-radius: .25em;
+    text-align: center;
+}
+
+QProgressBar::chunk {
+    background-color: @primary;
+    border-radius: .25em;
+}
+
+/* Table View */
+QTableView {
+    background-color: @panel;
+    color: @text;
+    gridline-color: @border;
+    selection-background-color: @primary;
+    selection-color: @bg;
+}
+
+QTableView::item {
+    background-color: @bg;
+    color: @text;
+}
+
+QTableView::item:selected {
+    background-color: @primary;
+    color: @bg;
+}
+
+QTableView::indicator {
+    width: 1em;
+    height: 1em;
+}
+
+/* Table Widget (Recommendations) */
+QTableWidget#recommendations_table {
+    background-color: @bg;
+    border: .0625em solid @border;
+    border-radius: .5em;
+    gridline-color: @border;
+}
+
+/* Text Edit */
+QTextEdit[aioutput="true"] {
+    background-color: @panel;
+    color: @text;
+    border: .0625em solid @border;
+    border-radius: .5em;
+    padding: .5em;
+    selection-background-color: @primary;
+    selection-color: @bg;
+}
+
+QTextEdit#ai_summary_output[aioutput="true"] {
+    border-left: .25em solid @primary;
+}
+
+QTextEdit#ai_issues_output[aioutput="true"] {
+    border-left: .25em solid @secondary;
+}
+
+QTextEdit#ai_recommendations_output[aioutput="true"] {
+    border-left: .25em solid @accent;
+}
+
+
+
+/* ========== TABS & NAVIGATION ========== */
+
+QTabWidget::pane {
+    border: .0625em solid @border;
+    background-color: @panel;
+    border-radius: .25em;
+}
+
+QTabBar::tab {
+    background-color: @secondary;
+    color: @text;
+    padding: .5em 1em;
+    border: .0625em solid @border;
+    border-bottom: none;
+    border-top-left-radius: .25em;
+    border-top-right-radius: .25em;
+    margin-right: .125em;
+}
+
+QTabBar::tab[tabEnabled="false"] {
+    background-color: @panel;
+    color: @mutedtext;
+}
+
+
+QTabBar::tab:hover:!selected {
+    background-color: @primary;
+    color: @text;
+}
+
+QTabBar::tab:selected {
+    background-color: @primary;
+    color: @text;
+    font-weight: bold;
+    border: .0625em solid @primary;
+    border-bottom: none;
+}
+
+QTabBar::tab:!selected {
+    margin-top: .125em;
+}
+
+QTabBar::tab:disabled,
+QTabBar::tab:!enabled,
+QTabBar::tab:selected:disabled,
+QTabBar::tab:selected:!enabled,
+QTabBar::tab:hover:disabled,
+QTabBar::tab:hover:!enabled {
+    background-color: @panel;
+    color: @mutedtext;
+    border: .0625em solid @border;
+    border-bottom: none;
+    font-weight: normal;
+}
+
+
+/* ========== SCROLLBARS ========== */
+
+QScrollBar::handle:vertical {
+    background-color: @primary;
+}
+
+QScrollBar::handle:vertical:hover {
+    background-color: @accent;
+}
+
+QTableView QScrollBar:vertical,
+QTableView QScrollBar:horizontal {
+    background-color: @secondary;
+    border: none;
+}
+
+QTableView QScrollBar:vertical {
+    width: .5;
+}
+
+QTableView QScrollBar:horizontal {
+    height: .5;
+}
+
+QTableView QScrollBar::handle:vertical,
+QTableView QScrollBar::handle:horizontal {
+    background-color: @primary;
+    border-radius: .25em;
+}
+
+QTableView QScrollBar::handle:vertical:hover,
+QTableView QScrollBar::handle:horizontal:hover {
+    background-color: @accent;
+}
+
+QTableView QScrollBar::add-line,
+QTableView QScrollBar::sub-line,
+QTableView QScrollBar::add-page,
+QTableView QScrollBar::sub-page {
+    background: transparent;
+    border: none;
+}
+
+
+/* ========== SPECIAL ELEMENTS ========== */
+
+
+/* Monitoring Page */
+QWidget#monitoring_page QLabel[sensorState="missing"] {
+    color: @mutedtext;
+}
+
+/* Metric Checkboxes - CPU */
+QCheckBox#show_cpu::indicator,
+QCheckBox#show_cpu_analysis::indicator {
+    border: .08em solid @cpu;
+}
+
+QCheckBox#show_cpu::indicator:checked,
+QCheckBox#show_cpu_analysis::indicator:checked {
+    background: @cpu;
+    border: .08em solid @cpu;
+}
+
+/* Metric Checkboxes - GPU */
+QCheckBox#show_gpu::indicator,
+QCheckBox#show_gpu_analysis::indicator {
+    border: .08em solid @gpu;
+}
+
+QCheckBox#show_gpu::indicator:checked,
+QCheckBox#show_gpu_analysis::indicator:checked {
+    background: @gpu;
+    border: .08em solid @gpu;
+}
+
+/* Metric Checkboxes - RAM */
+QCheckBox#show_ram::indicator,
+QCheckBox#show_ram_analysis::indicator {
+    border: .08em solid @ram;
+}
+
+QCheckBox#show_ram::indicator:checked,
+QCheckBox#show_ram_analysis::indicator:checked {
+    background: @ram;
+    border: .08em solid @ram;
+}
+
+/* Metric Checkboxes - Disk */
+QCheckBox#show_disk::indicator,
+QCheckBox#show_disk_analysis::indicator {
+    border: .08em solid @disk;
+}
+
+QCheckBox#show_disk::indicator:checked,
+QCheckBox#show_disk_analysis::indicator:checked {
+    background: @disk;
+    border: .08em solid @disk;
+}
+
+/* Metric Checkboxes - CPU Temp */
+QCheckBox#show_cpu_temp_analysis::indicator {
+    border: .08em solid @cpu_temp;
+}
+
+QCheckBox#show_cpu_temp_analysis::indicator:checked {
+    background: @cpu_temp;
+    border: .08em solid @cpu_temp;
+}
+
+/* Metric Checkboxes - GPU Temp */
+QCheckBox#show_gpu_temp_analysis::indicator {
+    border: .08em solid @gpu_temp;
+}
+
+QCheckBox#show_gpu_temp_analysis::indicator:checked {
+    background: @gpu_temp;
+    border: .08em solid @gpu_temp;
+}
+

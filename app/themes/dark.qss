@@ -1,0 +1,16 @@
+/* Dark Theme Variables */
+@bg=#1d1d1d;
+@panel=#2a2a2a;
+@text=#ffffff;
+@mutedtext=#6b6b6b;
+@primary=#3c93c5;
+@secondary=#232323;
+@accent=#7592d6;
+@danger=#D94848;
+@border=#4b4b4b;
+@cpu=#2579c2;
+@gpu=#d35cff;
+@ram=#4ff75d;
+@disk=#f39c35;
+@cpu_temp=#d94848;
+@gpu_temp=#f06595;

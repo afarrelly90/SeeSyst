@@ -1,0 +1,79 @@
+name: CI - Lint, Test & Build
+
+on:
+  push: # lint & build on all branches that are pushed
+  pull_request:
+    branches: [main] #lint & build on pull request to main
+
+jobs:
+  lint:
+    runs-on: windows-latest # run on windows
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+
+    - name: Run tests with coverage
+      env:
+        QT_QPA_PLATFORM: offscreen
+      run: python -m pytest --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml --cov-fail-under=80 --junitxml=pytest-report.xml -v
+
+    - name: Add test summary
+      if: always()
+      shell: pwsh
+      run: |
+        Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '## Test Results'
+        Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '- Pytest report generated: pytest-report.xml'
+        Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '- Coverage report generated: coverage.xml'
+
+    - name: Upload test reports
+      if: always()
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-reports
+        path: |
+          pytest-report.xml
+          coverage.xml
+        if-no-files-found: warn
+        retention-days: 1
+
+    - name: Lint with Pylint
+      run: pylint app --exit-zero # only analyse app code for linting
+
+  build:
+    runs-on: windows-latest # run on windows also
+    needs: lint
+    if: success() # if linting passed
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+
+    - name: Build executable with PyInstaller
+      run: pyinstaller SeeSyst.spec
+
+    - name: Upload artifact
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: SeeSyst-exe
+        path: dist/SeeSyst.exe
+        retention-days: 1

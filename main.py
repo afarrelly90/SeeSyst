@@ -1,0 +1,80 @@
+import os
+import sys
+
+# force inclusion of encodings and stringprep for PyInstaller, for ai analysis
+import encodings.idna  # pylint: disable=unused-import
+import stringprep  # pylint: disable=unused-import
+
+from PySide6.QtCore import QLockFile, QStandardPaths
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
+from PySide6.QtGui import QIcon
+
+from app.main_window import MainWindow
+from app.services.settings_service import apply_theme, resolve_theme_name, saved_theme_mode
+from app.services.utilities import add_messageBox_sync
+import pyqtgraph as pg
+
+
+def get_instance_lock():
+    lock_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.TempLocation)
+    if not lock_dir:
+        lock_dir = os.path.abspath(os.path.dirname(__file__))
+
+    lock_path = os.path.join(lock_dir, "SeeSyst.lock")
+    lock = QLockFile(lock_path)
+    lock.setStaleLockTime(0)
+
+    if lock.tryLock(100):
+        return lock
+    return None
+
+def main():
+    pg.setConfigOptions(antialias=True)
+    app = QApplication(sys.argv)
+    startup_launch = "--startup" in sys.argv
+
+    if getattr(sys, "frozen", False):
+        base_path = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    else:
+        base_path = os.path.dirname(os.path.abspath(__file__))
+    app_icon = QIcon(os.path.join(base_path, "icons", "SeeSyst.png"))
+    if hasattr(app, "setWindowIcon"):
+        app.setWindowIcon(app_icon)
+    add_messageBox_sync(app)
+
+    single_instance_lock = get_instance_lock()
+    if single_instance_lock is None:
+        QMessageBox.information(
+            None,
+            "SeeSyst",
+            "SeeSyst is already running.",
+        )
+        sys.exit(0)
+
+    # check if running as production build or development script
+    is_production = getattr(sys, "frozen", False)
+
+    # decide if dark or light
+    theme_name = resolve_theme_name(saved_theme_mode())
+    apply_theme(app, theme_name, is_production)
+
+    # start main window (launch)
+    window = MainWindow()
+    if getattr(window, "startup_cancelled", False):
+        if hasattr(window, "force_close"):
+            window.force_close = True
+        tray_icon = getattr(window, "tray_icon", None)
+        if tray_icon is not None:
+            tray_icon.hide()
+        window.close()
+        return 0
+    # startup launch from registry should keep the app in tray when available
+    if startup_launch and is_production and QSystemTrayIcon.isSystemTrayAvailable():
+        window.hide()
+    else:
+        window.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

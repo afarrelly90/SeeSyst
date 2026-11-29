@@ -1,0 +1,16 @@
+/* Light Theme Variables */
+@bg=#f3f3f3;
+@panel=#c3c3c3;
+@text=#0e0e0e;
+@mutedtext=#4d4d4d;
+@primary=#3c93c5;
+@secondary=#d5d5d5;
+@accent=#657aaa;
+@danger=#D94848;
+@border=#C8CCD6;
+@cpu=#2579c2;
+@gpu=#d35cff;
+@ram=#4ff75d;
+@disk=#f39c35;
+@cpu_temp=#d94848;
+@gpu_temp=#f06595;

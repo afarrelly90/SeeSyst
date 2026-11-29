@@ -1,0 +1,68 @@
+# --- Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# --- Virtual environment
+env/
+venv/
+.env/
+.venv/
+
+# --- Pytest 
+.pytest_cache/
+
+# --- Coverage files
+.coverage
+htmlcov/
+coverage.xml
+
+# --- Logs
+*.log
+
+# --- Data files
+*.csv
+*.json
+
+# --- Build artifacts
+build/
+dist/
+
+# --- UI / PySide6 generated files
+*.qm
+*.ui~ 
+*.qrc 
+
+# --- Editor / OS clutter
+.DS_Store
+Thumbs.db
+
+# --- VS Code
+.vscode/
+*.code-workspace
+
+# --- GitHub Actions temp
+.github/workflows/*.tmp
+
+# --- Python packaging
+*.egg-info/
+*.whl
+# --- Local development tools
+tools/
+preview_*.qss
+compile_themes.bat
+
+*_resources.py
+data/
+*.db
+*.db.bak
+db.key
+data/db.key
+*.key
+
+reports/
+analysis*.txt
+analysis*.pdf
+
+video/

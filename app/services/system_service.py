@@ -1,0 +1,454 @@
+# app/services/system_stats.py
+# service to get system statistics using LibreHardwareMonitor and psutil
+# credit to https://github.com/LibreHardwareMonitor/LibreHardwareMonitor for system info
+import os
+import math
+import time
+import psutil
+
+monitoring_backend_available = False
+
+# try loading NVML for GPU fan fallback
+gpu_nvml_available = False
+try:
+    import nvidia_ml_py as pynvml
+    pynvml.nvmlInit()
+    gpu_nvml_available = True
+except Exception:
+    gpu_nvml_available = False
+
+# load LibreHardwareMonitor DLL
+Computer = None
+HardwareType = None
+SensorType = None
+computer = None
+try:
+    import clr
+
+    dll_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib", "LibreHardwareMonitorLib.dll"))
+    clr.AddReference(dll_path)
+
+    # use LibreHardwareMonitor namespaces
+    from LibreHardwareMonitor.Hardware import Computer, HardwareType, SensorType
+
+    computer = Computer()
+    computer.IsCpuEnabled = True
+    computer.IsGpuEnabled = True
+    computer.IsMemoryEnabled = True
+    computer.IsMotherboardEnabled = True
+    computer.IsStorageEnabled = True
+    computer.Open()
+    monitoring_backend_available = True
+except Exception:
+    monitoring_backend_available = False
+
+# helpers
+def update_hardware():
+    if computer is None:
+        return
+    for hw in computer.Hardware:
+        hw.Update()
+        for sub in hw.SubHardware:
+            sub.Update()
+
+def get_sensors():
+    if computer is None:
+        return []
+    update_hardware()
+    sensors = []
+    for hw in computer.Hardware:
+        for s in hw.Sensors:
+            sensors.append((hw, s))
+        for sub in hw.SubHardware:
+            for s in sub.Sensors:
+                sensors.append((sub, s))
+    return sensors
+
+def is_valid_value(value, allow_zero=True):
+    if value is None or not isinstance(value, (int, float)):
+        return False
+    if isinstance(value, float) and math.isnan(value):
+        return False
+    if not allow_zero and value <= 0:
+        return False
+    return True
+
+
+def get_mem_stats():
+    virtual = psutil.virtual_memory()
+    swap = psutil.swap_memory()
+
+    return {
+        "ram_total_bytes": int(virtual.total),
+        "ram_used_bytes": int(virtual.used),
+        "ram_available_bytes": int(virtual.available),
+        "ram_percent": float(virtual.percent),
+        "ram_virtual_total_bytes": int(swap.total),
+        "ram_virtual_used_bytes": int(swap.used),
+        "ram_virtual_available_bytes": int(swap.free),
+        "ram_virtual_percent": float(swap.percent),
+    }
+
+
+def get_disk_stats(disk_path):
+    usage = psutil.disk_usage(disk_path)
+    return {
+        "disk_total_bytes": int(usage.total),
+        "disk_used_bytes": int(usage.used),
+        "disk_free_bytes": int(usage.free),
+        "disk_percent": float(usage.percent),
+    }
+
+
+def get_disk_io(io_stats, previous_snapshot, now_ts):
+    if io_stats is None:
+        return {
+            "disk_read_bps": None,
+            "disk_write_bps": None,
+            "disk_active_time": None,
+        }, previous_snapshot
+
+    current = {
+        "read_bytes": int(getattr(io_stats, "read_bytes", 0) or 0),
+        "write_bytes": int(getattr(io_stats, "write_bytes", 0) or 0),
+        "busy_time": int(getattr(io_stats, "busy_time", 0) or 0),
+        "time": now_ts,
+    }
+
+    if previous_snapshot is None:
+        return {
+            "disk_read_bps": None,
+            "disk_write_bps": None,
+            "disk_active_time": None,
+        }, current
+
+    elapsed = max(current["time"] - previous_snapshot["time"], 0.001)
+    read_delta = max(current["read_bytes"] - previous_snapshot["read_bytes"], 0)
+    write_delta = max(current["write_bytes"] - previous_snapshot["write_bytes"], 0)
+    busy_delta = max(current["busy_time"] - previous_snapshot["busy_time"], 0)
+
+    active_time = min((busy_delta / (elapsed * 1000.0)) * 100.0, 100.0)
+    return {
+        "disk_read_bps": read_delta / elapsed,
+        "disk_write_bps": write_delta / elapsed,
+        "disk_active_time": active_time,
+    }, current
+
+# cpu helpers
+def get_cpu_name():
+    if computer is None:
+        return None
+    for hw in computer.Hardware:
+        if hw.HardwareType == HardwareType.Cpu:
+            return hw.Name
+    return None
+
+def get_cpu_temp(sensors):
+    core_avg = None
+    package = None
+    tctl_tdie = None
+    ccd_temps = []  # For AMD temperatures
+    fallback_temps = []
+
+    for hw, s in sensors:
+        if hw.HardwareType == HardwareType.Cpu and s.SensorType == SensorType.Temperature:
+            name = s.Name.lower()
+            value = s.Value
+
+            if not is_valid_value(value, allow_zero=False):
+                continue
+
+            if "core average" in name:
+                core_avg = value
+            elif "tctl" in name or "tdie" in name:
+                tctl_tdie = value
+            elif "package" in name or "tccd" in name:
+                package = value
+            elif "ccd" in name:
+                ccd_temps.append(value)
+            elif "core" in name or "ccx" in name:
+                fallback_temps.append(value)
+
+    # pick best available temperature source
+    if core_avg is not None:
+        return core_avg
+    if tctl_tdie is not None:
+        return tctl_tdie
+    if package is not None:
+        return package
+    # use average of CCD temps (for amd rzyen)
+    if ccd_temps:
+        return round(sum(ccd_temps) / len(ccd_temps), 1)
+    if fallback_temps:
+        numeric = [v for v in fallback_temps if isinstance(v, (int, float))]
+        if numeric:
+            return round(sum(numeric) / len(numeric), 1)
+    return None
+
+def get_cpu_fan_rpm(sensors):
+    fan_candidates = []
+
+    for hw, s in sensors:
+        if s.SensorType == SensorType.Fan and is_valid_value(s.Value, allow_zero=True):
+            name = s.Name.lower()
+            # multiple matching for common cpu fan names
+            if any(x in name for x in ["cpu", "fan #1", "fan #2", "main", "processor"]):
+                fan_candidates.append(s.Value)
+
+    #if no obvious match, pick the highest RPM (usually CPU fan)
+    if not fan_candidates:
+        all_fans = [s.Value for hw, s in sensors if s.SensorType == SensorType.Fan and is_valid_value(s.Value, allow_zero=True)]
+        if all_fans:
+            return max(all_fans)
+
+    return max(fan_candidates) if fan_candidates else None
+
+def get_cpu_clock_speed(sensors):
+    clock_candidates = []
+    for hw, s in sensors:
+        if hw.HardwareType == HardwareType.Cpu and s.SensorType == SensorType.Clock:
+            name = s.Name.lower()
+            value = s.Value
+            # skip invalid values
+            if not is_valid_value(value, allow_zero=False):
+                continue
+
+            if any(x in name for x in ["cpu clock", "core clock", "core #0", "cpu"]):
+                return value
+            # collect all valid clock speeds as fallback
+            clock_candidates.append(value)
+
+    # return average of all positive clocks if no others found
+    if clock_candidates:
+        return round(sum(clock_candidates) / len(clock_candidates), 1)
+
+    return None
+
+def get_cpu_max_clock(sensors):
+    max_clock = None
+    for hw, s in sensors:
+        if hw.HardwareType == HardwareType.Cpu and s.SensorType == SensorType.Clock:
+            name = s.Name.lower()
+            # look for max clock specifications
+            if "max" in name or "boost" in name:
+                if is_valid_value(s.Value, allow_zero=False):
+                    return s.Value
+            # fallback: track the highest value seen
+            if is_valid_value(s.Value, allow_zero=False) and (max_clock is None or s.Value > max_clock):
+                max_clock = s.Value
+    return max_clock
+
+def get_cpu_fan_max_rpm(sensors):
+    max_rpm = None
+    for hw, s in sensors:
+        if s.SensorType == SensorType.Fan and is_valid_value(s.Value, allow_zero=False):
+            name = s.Name.lower()
+            # look for max fan speed
+            if any(x in name for x in ["cpu", "fan #1", "fan #2", "main", "processor"]):
+                if max_rpm is None or s.Value > max_rpm:
+                    max_rpm = s.Value
+    return max_rpm if max_rpm else 5000  # fallback to 5000 RPM as default max
+
+# gpu helpers
+def get_gpu_name():
+    if computer is None:
+        return None
+    for hw in computer.Hardware:
+        if hw.HardwareType in (HardwareType.GpuNvidia, HardwareType.GpuAmd):
+            return hw.Name
+    return None
+
+
+def get_motherboard_name():
+    if computer is None:
+        return None
+    for hw in computer.Hardware:
+        if hw.HardwareType == HardwareType.Motherboard:
+            return hw.Name
+    return None
+
+def get_gpu_stats(sensors):
+    gpu_load = None
+    gpu_temp = None
+    for hw, s in sensors:
+        if hw.HardwareType not in (HardwareType.GpuNvidia, HardwareType.GpuAmd):
+            continue
+        if s.SensorType == SensorType.Load and "core" in s.Name.lower() and is_valid_value(s.Value, allow_zero=True):
+            gpu_load = s.Value
+        if s.SensorType == SensorType.Load and "d3d 3d" in s.Name.lower() and is_valid_value(s.Value, allow_zero=True):
+            if gpu_load is None:
+                gpu_load = s.Value
+        if s.SensorType == SensorType.Temperature and is_valid_value(s.Value, allow_zero=False):
+            name = s.Name.lower()
+            if gpu_temp is None or "core" in name:
+                gpu_temp = s.Value
+    return gpu_load, gpu_temp
+
+def get_gpu_memory_usage(sensors):
+    gpu_memory_used = None
+    gpu_memory_total = None
+
+    for hw, s in sensors:
+        if hw.HardwareType not in (HardwareType.GpuNvidia, HardwareType.GpuAmd):
+            continue
+        name = s.Name.lower()
+
+        if "d3d dedicated memory used" in name or "gpu memory used" in name:
+            if is_valid_value(s.Value, allow_zero=True):
+                gpu_memory_used = s.Value
+        elif "d3d dedicated memory total" in name or "gpu memory total" in name:
+            if is_valid_value(s.Value, allow_zero=False):
+                gpu_memory_total = s.Value
+
+    if gpu_memory_used is not None and gpu_memory_total is not None and gpu_memory_total > 0:
+        return round((gpu_memory_used / gpu_memory_total) * 100, 1)
+    return None
+
+def get_gpu_fan_lhm(sensors):
+    for hw, s in sensors:
+        if hw.HardwareType in (HardwareType.GpuNvidia, HardwareType.GpuAmd):
+            if s.SensorType == SensorType.Fan and is_valid_value(s.Value, allow_zero=True):
+                return s.Value
+    return None
+
+def get_gpu_fan_nvml():
+    if not gpu_nvml_available:
+        return None
+    try:
+        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+        return float(pynvml.nvmlDeviceGetFanSpeed(handle))
+    except Exception:
+        return None
+
+def get_gpu_clock_speed(sensors):
+    for hw, s in sensors:
+        if hw.HardwareType in (HardwareType.GpuNvidia, HardwareType.GpuAmd):
+            if s.SensorType == SensorType.Clock:
+                name = s.Name.lower()
+                # look for core clock
+                if "core" in name or "shader" in name:
+                    if is_valid_value(s.Value, allow_zero=False):
+                        return s.Value
+    return None
+
+def get_gpu_max_clock(sensors):
+    max_clock = None
+    for hw, s in sensors:
+        if hw.HardwareType in (HardwareType.GpuNvidia, HardwareType.GpuAmd):
+            if s.SensorType == SensorType.Clock:
+                name = s.Name.lower()
+                # look for max clock
+                if "max" in name or "boost" in name:
+                    if is_valid_value(s.Value, allow_zero=False):
+                        return s.Value
+                # fallback: track highest value
+                if is_valid_value(s.Value, allow_zero=False) and (max_clock is None or s.Value > max_clock):
+                    max_clock = s.Value
+    return max_clock
+
+def get_gpu_fan_max_rpm(sensors):
+    max_rpm = None
+    for hw, s in sensors:
+        if hw.HardwareType in (HardwareType.GpuNvidia, HardwareType.GpuAmd):
+            if s.SensorType == SensorType.Fan and is_valid_value(s.Value, allow_zero=False):
+                if max_rpm is None or s.Value > max_rpm:
+                    max_rpm = s.Value
+    return max_rpm if max_rpm else 5000  # fallback to 5000 RPM as default max
+
+# main function
+def get_system_stats(previousdisk_io_snapshot=None):
+    sensors = get_sensors()
+    system_drive = os.environ.get("SystemDrive", "C:")
+    disk_path = f"{system_drive}\\" if os.name == "nt" else "/"
+
+    memory_stats = get_mem_stats()
+    disk_usage_stats = get_disk_stats(disk_path)
+    io_stats = psutil.disk_io_counters()
+    disk_activity_stats, disk_io_snapshot = get_disk_io(
+        io_stats,
+        previousdisk_io_snapshot,
+        time.time(),
+    )
+
+    cpu_name = get_cpu_name()
+    motherboard_name = get_motherboard_name()
+    cpu_temp = get_cpu_temp(sensors)
+    cpu_fan = get_cpu_fan_rpm(sensors)
+    cpu_clock = get_cpu_clock_speed(sensors)
+    cpu_max_clock = get_cpu_max_clock(sensors)
+    cpu_fan_max = get_cpu_fan_max_rpm(sensors)
+    cpu_freq = psutil.cpu_freq()
+    if cpu_clock is None and cpu_freq and cpu_freq.current:
+        cpu_clock = cpu_freq.current
+    if cpu_max_clock is None and cpu_freq and cpu_freq.max:
+        cpu_max_clock = cpu_freq.max
+
+    gpu_name = get_gpu_name()
+    gpu_load, gpu_temp = get_gpu_stats(sensors)
+    gpu_memory_usage = get_gpu_memory_usage(sensors)
+    gpu_clock = get_gpu_clock_speed(sensors)
+    gpu_max_clock = get_gpu_max_clock(sensors)
+    gpu_fan_max = get_gpu_fan_max_rpm(sensors)
+
+    gpu_fan = get_gpu_fan_lhm(sensors)
+    if gpu_fan is None:
+        gpu_fan = get_gpu_fan_nvml()
+
+    def round_1_decimal(value):
+        if not is_valid_value(value, allow_zero=True):
+            return None
+        return round(value, 1)
+
+    return {
+        "cpu_name": cpu_name,
+        "motherboard_name": motherboard_name,
+        "cpu": round_1_decimal(psutil.cpu_percent(interval=0)),
+        "cpu_temp": round_1_decimal(cpu_temp),
+        "cpu_clock": round_1_decimal(cpu_clock),
+        "cpu_max_clock": round_1_decimal(cpu_max_clock),
+        "cpu_fan_max": round_1_decimal(cpu_fan_max),
+        "fan_rpm": round_1_decimal(cpu_fan),
+        "gpu_name": gpu_name,
+        "gpu": round_1_decimal(gpu_load),
+        "gpu_temp": round_1_decimal(gpu_temp),
+        "gpu_clock": round_1_decimal(gpu_clock),
+        "gpu_max_clock": round_1_decimal(gpu_max_clock),
+        "gpu_fan_max": round_1_decimal(gpu_fan_max),
+        "gpu_fan": round_1_decimal(gpu_fan),
+        "gpu_memory_usage": round_1_decimal(gpu_memory_usage),
+        "ram": round_1_decimal(memory_stats["ram_percent"]),
+        "disk": round_1_decimal(disk_usage_stats["disk_percent"]),
+        "ram_total_bytes": memory_stats["ram_total_bytes"],
+        "ram_used_bytes": memory_stats["ram_used_bytes"],
+        "ram_available_bytes": memory_stats["ram_available_bytes"],
+        "ram_virtual_total_bytes": memory_stats["ram_virtual_total_bytes"],
+        "ram_virtual_used_bytes": memory_stats["ram_virtual_used_bytes"],
+        "ram_virtual_available_bytes": memory_stats["ram_virtual_available_bytes"],
+        "ram_virtual_percent": round_1_decimal(memory_stats["ram_virtual_percent"]),
+        "disk_path": disk_path,
+        "disk_total_bytes": disk_usage_stats["disk_total_bytes"],
+        "disk_used_bytes": disk_usage_stats["disk_used_bytes"],
+        "disk_free_bytes": disk_usage_stats["disk_free_bytes"],
+        "disk_read_bps": round_1_decimal(disk_activity_stats["disk_read_bps"]),
+        "disk_write_bps": round_1_decimal(disk_activity_stats["disk_write_bps"]),
+        "disk_active_time": round_1_decimal(disk_activity_stats["disk_active_time"]),
+        "disk_io_snapshot": disk_io_snapshot,
+    }
+
+def debug_list_sensors():
+    if not monitoring_backend_available:
+        print("----------- debug ---------\n")
+        print("librehardwaremonitor backend unavailable")
+        print("----------- debug ---------\n")
+        return
+    print("----------- debug ---------\n")
+    update_hardware()
+    for hw in computer.Hardware:
+        print(f"\n[{hw.HardwareType}] {hw.Name}")
+        for s in hw.Sensors:
+            print(f"  {s.SensorType} - {s.Name} = {s.Value}")
+        for sub in hw.SubHardware:
+            print(f"  [Sub] {sub.Name}")
+            for s in sub.Sensors:
+                print(f"    {s.SensorType} - {s.Name} = {s.Value}")
+    print("----------- debug ---------\n")

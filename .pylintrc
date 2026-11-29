@@ -1,0 +1,17 @@
+[MASTER]
+ignore=designer_rc.py,form_ui.py,tools # ignore generated files and standalone tooling scripts
+extension-pkg-whitelist=PySide6
+
+[MESSAGES CONTROL]
+disable=missing-module-docstring, # disable docstring warnings 
+        missing-class-docstring,
+        missing-function-docstring,
+        too-few-public-methods,
+        too-many-instance-attributes,
+        too-many-statements,
+        line-too-long,
+        c-extension-no-member, # disable false positives for C extensions
+        no-name-in-module
+
+[FORMAT]
+max-line-length=120
