@@ -315,6 +315,7 @@ class AnalysisPage(QObject):
         self.set_bottlenecks(series)
         self.set_recommendations(series)
         self.overview.update_overview(self.analysis_service, series, self.current_context)
+        self.resource_panel.set_history(series.get("process_resources"), _metric_text, range_text)
         updated = series.get("generated_at")
         self.overview.status.setText(f"Readings updated {updated:%d %b %H:%M}. Focus highlights the selected measurements." if updated else "Readings are ready.")
         self.overview.status.setToolTip("")
@@ -342,6 +343,7 @@ class AnalysisPage(QObject):
         self.current_context = None
         self.clear_plot_curves()
         self.overview.clear_findings()
+        self.resource_panel.set_history({}, self.ui.analysis_metric_combo.currentText(), self.ui.analysis_range_combo.currentText())
         self.overview.update_overview(self.analysis_service, {}, (self.ui.analysis_range_combo.currentText(),
                                       self.ui.analysis_metric_combo.currentText(), self.monitoring_service.get_temperature_unit()))
         self.refresh()
@@ -427,7 +429,7 @@ class AnalysisPage(QObject):
     def ai_confirmation_message(self, range_text, metric_text):
         config = ai.load_config(self.settings)
         return (f"Run AI analysis for {range_text} / {metric_text}?\n\n"
-                f"Send the selected telemetry summary and findings directly to {config.label} using {config.model}.\n"
+                f"Send the selected telemetry summary, findings, and available top-app basenames/resource summaries directly to {config.label} using {config.model}.\n"
                 f"Destination: {config.url}\n\n"
                 "This uses your API account and may incur provider charges. No SeeSyst relay is used. "
                 "Your API key is sent only as authentication, not included in the telemetry.\n\n"
@@ -876,6 +878,7 @@ class AnalysisPage(QObject):
                 weekly_comparison={"summary": self.analysis_service.weekly_summary(series),
                     "rows": [(row["label"], row["current_text"], row["previous_text"], row["change_text"]) for row in self.analysis_service.weekly_rows(series)]}
                     if series.get("weekly_comparison") else None,
+                process_resources=series.get("process_resources"),
             )
         except Exception as exc:
             QMessageBox.warning(

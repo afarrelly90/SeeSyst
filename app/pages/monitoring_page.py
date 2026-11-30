@@ -38,6 +38,16 @@ class StatsPage:
     def __init__(self, ui, monitoring_service):
         self.ui = ui
         self.monitoring_service = monitoring_service
+        if hasattr(ui, "monitoring_content") and hasattr(monitoring_service, "resources_updated"):
+            from app.pages.resource_panel import ResourcePanel
+            self.resource_panel = ResourcePanel(ui.monitoring_content, enabled=monitoring_service.resources_enabled)
+            if hasattr(ui, "vertical_spacer"):
+                ui.monitoring_content.layout().removeItem(ui.vertical_spacer)
+            ui.monitoring_content.layout().addSpacing(12)
+            ui.monitoring_content.layout().addWidget(self.resource_panel)
+            self.resource_panel.enabled_changed.connect(monitoring_service.set_resource_monitoring)
+            monitoring_service.resources_updated.connect(self.resource_panel.accept_snapshot)
+            self.resource_panel.accept_snapshot(monitoring_service.latest_resources)
         self.latest_stats = {}
         self.time_filter_dropdowns = []
         monitoring_service.stats_updated.connect(self.update_ui)

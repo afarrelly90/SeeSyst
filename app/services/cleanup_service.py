@@ -3,11 +3,24 @@
 import os
 import shutil
 import string
+import sys
 import time
 from datetime import datetime
 
 SCAN_DELAY = 0.002  # delay in seconds between scanning files to allow UI to update
 CLEAN_DELAY = 0.01  # delay in seconds between deleting files to allow UI to update
+
+
+def is_running_bundle_file(path):
+    root = getattr(sys, "_MEIPASS", None)
+    if not root:
+        return False
+    try:
+        root = os.path.normcase(os.path.realpath(root))
+        target = os.path.normcase(os.path.realpath(path))
+        return os.path.commonpath([root, target]) == root
+    except (OSError, ValueError):
+        return False
 
 def get_disk_usage(path="/"):
     usage = shutil.disk_usage(path)
@@ -62,13 +75,19 @@ def scan_cleanup_targets(targets, cancel_check=None):
     for category, root_path in targets:
         if not root_path or not os.path.exists(root_path):
             continue
-        for base, _, files in os.walk(root_path):
+        for base, directories, files in os.walk(root_path):
+            if is_running_bundle_file(base):
+                directories[:] = []
+                continue
+            directories[:] = [name for name in directories if not is_running_bundle_file(os.path.join(base, name))]
             if cancel_check and cancel_check():
                 return results
             for name in files:
                 if cancel_check and cancel_check():
                     return results
                 path = os.path.join(base, name)
+                if is_running_bundle_file(path):
+                    continue
                 try:
                     size = os.path.getsize(path)
                     mtime = datetime.fromtimestamp(os.path.getmtime(path))
@@ -111,6 +130,9 @@ def clean_cleanup_entries(entries, progress_callback=None, cancel_check=None):
         path = entry.get("path", "")
         row = entry.get("row")
         size = int(entry.get("size", 0) or 0)
+        if path and is_running_bundle_file(path):
+            failed_entries.append({"row": row, "path": path, "size": size, "error": "The running application uses this file"})
+            continue
 
         try:
             if path and os.path.isfile(path):

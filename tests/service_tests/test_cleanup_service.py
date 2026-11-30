@@ -1,11 +1,29 @@
 import os
+import sys
 
 from app.services import cleanup_service
 
 
+def test_cleanup_never_lists_or_deletes_the_running_packaged_runtime(tmp_path, monkeypatch):
+    root = tmp_path / "temp"
+    bundle = root / "_MEI-active"
+    bundle.mkdir(parents=True)
+    runtime = bundle / "pywintypes313.dll"
+    runtime.write_bytes(b"needed by running app")
+    ordinary = root / "old.tmp"
+    ordinary.write_bytes(b"old")
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    rows = cleanup_service.scan_cleanup_targets([("Temp", str(root))])
+    assert [row["name"] for row in rows] == ["old.tmp"]
+    result = cleanup_service.clean_cleanup_entries([{"path": str(runtime), "row": 0, "size": 21}])
+    assert result[0] == 0
+    assert runtime.exists()
+    assert "running application" in result[3][0]["error"]
+
+
 
 def test_get_cleanup_targets_windows_includes_selected_groups(monkeypatch):
-    monkeypatch.setattr(cleanup_service.os, "name", "nt", raising=False) # simulate windows 
+    monkeypatch.setattr(cleanup_service.os, "name", "nt", raising=False) # simulate windows
     monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\u\AppData\Local")
     monkeypatch.setenv("APPDATA", r"C:\Users\u\AppData\Roaming")
     monkeypatch.setenv("WINDIR", r"C:\Windows")
@@ -33,7 +51,7 @@ def test_get_cleanup_targets_non_windows_returns_empty(monkeypatch):
 
     assert targets == []
 
-def test_scan_cleanup_targets_sorted_orders_by_size_desc(tmp_path): 
+def test_scan_cleanup_targets_sorted_orders_by_size_desc(tmp_path):
     root = tmp_path / "scan"
     root.mkdir()
     small = root / "small.bin"
@@ -119,4 +137,4 @@ def test_clean_cleanup_entries_reports_locked_files(tmp_path, monkeypatch):
     assert not os.path.exists(file_a)
     assert os.path.exists(file_b)
 
-    
+

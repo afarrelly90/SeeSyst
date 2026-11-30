@@ -31,11 +31,24 @@ def get_instance_lock():
     return None
 
 def main():
+    if "--check-update-components" in sys.argv:
+        from pathlib import Path
+        import json
+        from app.services.update_service import verify_runtime_components
+        index = sys.argv.index("--check-update-components")
+        try:
+            result = verify_runtime_components()
+            code = 0
+        except Exception as exc:
+            result, code = {"error_type": type(exc).__name__}, 1
+        Path(sys.argv[index + 1]).write_text(json.dumps(result), encoding="utf-8")
+        return code
     pg.setConfigOptions(antialias=True)
     app = QApplication(sys.argv)
     if hasattr(app, "setApplicationVersion"):
         app.setApplicationVersion(__version__)
     startup_launch = "--startup" in sys.argv
+    update_background = "--update-background" in sys.argv
 
     if getattr(sys, "frozen", False):
         base_path = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -78,7 +91,12 @@ def main():
         window.close()
         return 0
     # startup launch from registry should keep the app in tray when available
-    if startup_launch and is_production and QSystemTrayIcon.isSystemTrayAvailable():
+    if update_background and is_production:
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            window.hide()
+        else:
+            window.showMinimized()
+    elif startup_launch and is_production and QSystemTrayIcon.isSystemTrayAvailable():
         window.hide()
     else:
         window.show()

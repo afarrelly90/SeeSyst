@@ -1,4 +1,7 @@
 import main as main_mod
+import pytest
+
+pytestmark = pytest.mark.usefixtures("qapp")
 
 
 def test_get_instance_lock_falls_back_to_script_directory(monkeypatch):
@@ -45,12 +48,16 @@ class DummyWindow:
     def __init__(self):
         self.shown = 0
         self.hidden = 0
+        self.minimized = 0
 
     def show(self):
         self.shown += 1
 
     def hide(self):
         self.hidden += 1
+
+    def showMinimized(self):
+        self.minimized += 1
 
 
 def test_get_instance_lock_uses_temp_location(monkeypatch):
@@ -169,3 +176,24 @@ def test_main_hides_window_for_startup_launch_in_production(monkeypatch):
 
     assert window.hidden == 1
     assert window.shown == 0
+
+
+@pytest.mark.parametrize("tray_available", [True, False])
+def test_background_update_restart_never_brings_the_main_window_forward(monkeypatch, tray_available):
+    monkeypatch.setattr(main_mod, "QApplication", DummyApp)
+    monkeypatch.setattr(main_mod.pg, "setConfigOptions", lambda **_kwargs: None)
+    monkeypatch.setattr(main_mod, "get_instance_lock", lambda: object())
+    monkeypatch.setattr(main_mod, "saved_theme_mode", lambda: "dark")
+    monkeypatch.setattr(main_mod, "resolve_theme_name", lambda _mode: "dark")
+    monkeypatch.setattr(main_mod, "apply_theme", lambda *_args: None)
+    window = DummyWindow()
+    monkeypatch.setattr(main_mod, "MainWindow", lambda: window)
+    monkeypatch.setattr(main_mod.QSystemTrayIcon, "isSystemTrayAvailable", lambda: tray_available)
+    monkeypatch.setattr(main_mod.sys, "argv", ["SeeSyst.exe", "--update-background"])
+    monkeypatch.setattr(main_mod.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(main_mod.sys, "exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
+    with pytest.raises(SystemExit):
+        main_mod.main()
+    assert window.shown == 0
+    assert window.hidden == int(tray_available)
+    assert window.minimized == int(not tray_available)

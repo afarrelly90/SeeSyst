@@ -12,6 +12,8 @@ $backup = $null
 $candidate = $null
 $target = $null
 $replaced = $false
+$parentExited = $false
+$restartHidden = Test-Path -LiteralPath (Join-Path $stage 'restart-hidden')
 $encoding = New-Object System.Text.UTF8Encoding($false)
 
 function Write-Result([string]$state, [string]$message) {
@@ -31,6 +33,15 @@ function Get-Sha256([string]$path) {
         if ($null -ne $stream) { $stream.Dispose() }
         $algorithm.Dispose()
     }
+}
+
+function Start-UpdatedApp([string]$path) {
+    $options = @{ FilePath = $path; WorkingDirectory = [IO.Path]::GetDirectoryName($path); WindowStyle = 'Normal'; PassThru = $true }
+    if ($restartHidden) {
+        $options.WindowStyle = 'Hidden'
+        $options.ArgumentList = @('--update-background')
+    }
+    return Start-Process @options
 }
 
 try {
@@ -62,6 +73,7 @@ try {
     if (Test-Path -LiteralPath $cancelPath) { throw 'Update cancelled.' }
     [IO.File]::WriteAllText((Join-Path $stage 'ready'), 'ready', $encoding)
     if (-not $parentProcess.WaitForExit(120000)) { throw 'The application did not exit; the installed copy was left unchanged.' }
+    $parentExited = $true
     if (Test-Path -LiteralPath $cancelPath) { throw 'Update cancelled.' }
 
     # Copy beside the target first so atomic replacement also works when a
@@ -85,9 +97,9 @@ try {
             Start-Sleep -Milliseconds 500
         }
     }
-    # Explicit Install & restart is the only path that launches the application.
-    # The PowerShell process itself is always hidden; it opens no dialog windows.
-    $next = Start-Process -FilePath $target -WorkingDirectory ([IO.Path]::GetDirectoryName($target)) -WindowStyle Normal -PassThru
+    # Manual confirmation or the user's automatic-update preference authorizes
+    # restarting. Background installs do not bring the main window forward.
+    $next = Start-UpdatedApp $target
     if ($next.WaitForExit(5000) -and $next.ExitCode -ne 0) { throw 'The updated application failed to start.' }
     $replaced = $false # Later status/cleanup errors must not roll back a running app.
     Write-Result 'installed' ('Updated to ' + [string]$plan.version + '. A backup of the previous executable was retained.')
@@ -99,12 +111,17 @@ try {
             $failedCopy = Join-Path ([IO.Path]::GetDirectoryName($target)) ('.SeeSyst-' + [guid]::NewGuid().ToString('N') + '.failed')
             [IO.File]::Replace($backup, $target, $failedCopy, $true)
             Write-Result 'rolled_back' ('The update was rolled back: ' + $message)
-            Start-Process -FilePath $target -WorkingDirectory ([IO.Path]::GetDirectoryName($target)) -WindowStyle Normal
+            $null = Start-UpdatedApp $target
         } catch {
             Write-Result 'failed' ('Automatic rollback could not finish. Previous executable: ' + $backup)
         }
     } else {
         Write-Result 'failed' $message
+        # If shutdown succeeded but replacement failed, resume the unchanged
+        # app so a background update cannot silently stop monitoring.
+        if ($parentExited -and $target -and (Test-Path -LiteralPath $target) -and -not (Test-Path -LiteralPath $cancelPath)) {
+            try { $null = Start-UpdatedApp $target } catch { }
+        }
     }
     exit 1
 }

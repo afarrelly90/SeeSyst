@@ -173,13 +173,13 @@ def test_finalize_old_stats_runs_retention_cleanup_queries(monkeypatch):
 
     assert conn.committed is True
     assert conn.closed is True
-    assert len(conn.executions) == 7
+    assert len(conn.executions) == 9
     assert "INSERT OR IGNORE INTO daily_stats" in conn.executions[0][0]
     assert conn.executions[0][1] == (111,)
     assert "DELETE FROM stats" in conn.executions[1][0]
     assert conn.executions[1][1] == (111,)
-    assert conn.executions[3][1] == ("2026-03-15",)
-    assert all(params == ("333",) for _sql, params in conn.executions[4:7])
+    assert conn.executions[5][1] == ("2026-03-15",)
+    assert all(params == ("333",) for _sql, params in conn.executions[6:9])
 
 
 def test_save_alert_history_defaults_and_returns_rowid(monkeypatch):
@@ -335,6 +335,8 @@ def test_clear_all_data_deletes_tables_and_commits(monkeypatch):
     assert conn.closed is True
     assert [sql for sql, _ in conn.executions] == [
         "DELETE FROM telemetry_rollups",
+        "DELETE FROM process_resource_hourly",
+        "DELETE FROM process_resource_coverage",
         "DELETE FROM telemetry_metadata",
         "DELETE FROM stats",
         "DELETE FROM daily_stats",

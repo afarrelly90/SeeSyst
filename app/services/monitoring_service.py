@@ -7,6 +7,8 @@ from PySide6.QtCore import QObject, QTimer, QThread, Signal, Slot, Qt
 from app.services.system_service import get_system_stats, debug_list_sensors
 from app.services.database_service import init_db, save_stat_entry, finalize_old_stats, clear_all_data, has_saved_data, get_recent_stats
 from app.services.utilities import to_datetime
+from app.services.settings_service import app_settings
+from app.services.process_resources import ENABLED_KEY
 
 COLLECT_INTERVAL = 3000 # collect every 3 seconds (in ms)
 MAX_HISTORY_HOURS = 12
@@ -23,13 +25,18 @@ class MonitoringService(QObject):
     data_cleared = Signal()
     collection_failed = Signal(str)
     history_loaded = Signal()
+    resources_updated = Signal(dict)
     _running_requested = Signal(bool)
     _clear_requested = Signal()
     _stop_requested = Signal()
+    _resources_requested = Signal(bool)
 
     def __init__(self, auto_start=True, background=True, require_consent=False):
         super().__init__()
         self.latest_stats = {}
+        self.latest_resources = {}
+        raw = app_settings().value(ENABLED_KEY, True)
+        self.resources_enabled = raw is True or str(raw).lower() in ("1", "true", "yes")
         self.temperature_unit = "C"
         self._is_paused = False
         self.disk_io_snapshot = None
@@ -46,14 +53,16 @@ class MonitoringService(QObject):
             from app.services.monitoring_worker import MonitoringWorker
             self._is_paused = not auto_start
             self.thread = QThread(self)
-            self.worker = MonitoringWorker(running=auto_start and self._consent_granted)
+            self.worker = MonitoringWorker(running=auto_start and self._consent_granted, resources_enabled=self.resources_enabled)
             self.worker.moveToThread(self.thread)
             self.thread.started.connect(self.worker.initialize)
             self._running_requested.connect(self.worker.set_running)
             self._clear_requested.connect(self.worker.clear)
             self._stop_requested.connect(self.worker.stop)
+            self._resources_requested.connect(self.worker.set_resources_enabled)
             self.worker.ready.connect(self._accept_history)
             self.worker.collected.connect(self._accept_stats)
+            self.worker.resources_collected.connect(self._accept_resources)
             self.worker.failed.connect(self._on_failure)
             self.worker.cleared.connect(self._on_cleared)
             self.worker.stopped.connect(self.thread.quit, Qt.ConnectionType.DirectConnection)
@@ -97,11 +106,27 @@ class MonitoringService(QObject):
         self.last_error = error
         self.collection_failed.emit(error)
 
+    @Slot(dict)
+    def _accept_resources(self, snapshot):
+        if self._is_paused or not self.resources_enabled:
+            return
+        self.latest_resources = snapshot
+        self.resources_updated.emit(snapshot)
+
+    def set_resource_monitoring(self, enabled):
+        self.resources_enabled = bool(enabled)
+        app_settings().setValue(ENABLED_KEY, self.resources_enabled)
+        self.latest_resources = {}
+        self._resources_requested.emit(self.resources_enabled)
+        self.resources_updated.emit({"disabled": not enabled})
+
     @Slot()
     def _on_cleared(self):
         self.clear_history()
         self.disk_io_snapshot = None
         self.data_cleared.emit()
+        self.latest_resources = {}
+        self.resources_updated.emit({})
 
     def shutdown(self):
         if self.thread is not None and self.thread.isRunning():
@@ -136,6 +161,8 @@ class MonitoringService(QObject):
     def pause_monitoring(self):
         if self._is_paused:
             return
+        self.latest_resources = {}
+        self.resources_updated.emit({"paused": True})
         if self.background:
             self._is_paused = True
             self._running_requested.emit(False)

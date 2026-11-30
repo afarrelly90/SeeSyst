@@ -54,6 +54,8 @@ preview_*.qss
 compile_themes.bat
 
 *_resources.py
+!app/services/process_resources.py
+!tests/service_tests/test_process_resources.py
 data/
 *.db
 *.db.bak

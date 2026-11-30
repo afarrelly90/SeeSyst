@@ -237,6 +237,19 @@ def _security_attributes():
     return attributes
 
 
+def verify_runtime_components():
+    """Read-only packaged-build smoke check; never download or install anything."""
+    import pywintypes
+    import win32file
+    import win32security
+    from win32com.shell import shell, shellcon
+    _security_attributes()
+    common = shell.SHGetFolderPath(0, shellcon.CSIDL_COMMON_APPDATA, 0, 0)
+    return {"frozen": bool(getattr(sys, "frozen", False)), "pywintypes": bool(pywintypes.SECURITY_ATTRIBUTES),
+            "win32file": bool(win32file.CreateFile), "win32security": bool(win32security.GetNamedSecurityInfo),
+            "known_folder": bool(common)}
+
+
 def _secure_directory(path):
     import pywintypes
     import win32file
@@ -300,7 +313,7 @@ def stage_update(release, progress=None, cancelled=None):
     return directory
 
 
-def launch_installer(directory):
+def launch_installer(directory, restart_hidden=False):
     if os.name != "nt" or not getattr(sys, "frozen", False):
         raise RuntimeError("Installation is available only in the packaged Windows app.")
     import ctypes
@@ -308,6 +321,9 @@ def launch_installer(directory):
     if directory.parent != update_root() or not STAGE_ID.fullmatch(directory.name):
         raise ValueError("Invalid update staging directory.")
     _secure_directory(directory)
+    if restart_hidden and not (directory / "restart-hidden").exists():
+        with _secure_file(directory / "restart-hidden"):
+            pass
     system = ctypes.create_unicode_buffer(32768)
     if not ctypes.windll.kernel32.GetSystemDirectoryW(system, len(system)):
         raise OSError("Could not locate Windows PowerShell.")

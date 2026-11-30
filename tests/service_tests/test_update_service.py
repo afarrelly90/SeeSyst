@@ -278,7 +278,8 @@ function Get-FileHash { throw 'Get-FileHash is unavailable in this launcher envi
     assert (stage / "update.exe").read_bytes() == payload
 
 
-def test_hidden_helper_replaces_only_an_isolated_test_executable_and_retains_backup(tmp_path):
+@pytest.mark.parametrize("startup_fails", [False, True])
+def test_hidden_helper_replaces_only_an_isolated_test_executable_and_retains_backup(tmp_path, startup_fails):
     """Exercise the real Windows handoff using two windowless test programs."""
     compiler = tmp_path / "compile-stubs.ps1"
     compiler.write_text('''param([string]$Directory)
@@ -287,6 +288,7 @@ $old = @'
 using System; using System.IO; using System.Threading;
 public class OldStub { public static void Main() {
  string root = AppDomain.CurrentDomain.BaseDirectory;
+ File.AppendAllText(Path.Combine(root,"old-runs.marker"),"started\\n");
  for(int i=0; i<600 && !File.Exists(Path.Combine(root,"exit.flag")); i++) Thread.Sleep(50);
 } }
 '@
@@ -300,6 +302,8 @@ public class NewStub { public static void Main() {
 Add-Type -TypeDefinition $old -OutputAssembly (Join-Path $Directory 'old.exe') -OutputType WindowsApplication
 Add-Type -TypeDefinition $new -OutputAssembly (Join-Path $Directory 'new.exe') -OutputType WindowsApplication
 ''', encoding="utf-8")
+    if startup_fails:
+        compiler.write_text(compiler.read_text(encoding="utf-8").replace("Thread.Sleep(6500);", "Environment.Exit(3);"), encoding="utf-8")
     compiled = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
                               "-File", str(compiler), "-Directory", str(tmp_path)], capture_output=True, timeout=30,
                              creationflags=subprocess.CREATE_NO_WINDOW)
@@ -329,11 +333,20 @@ Add-Type -TypeDefinition $new -OutputAssembly (Join-Path $Directory 'new.exe') -
         (tmp_path / "exit.flag").write_text("exit")
         parent.wait(timeout=5)
         _stdout, stderr = helper.communicate(timeout=20)
-        assert helper.returncode == 0, stderr.decode(errors="replace")
         result = json.loads((stage / "result.json").read_text(encoding="utf-8-sig"))
-        assert result["state"] == "installed"
-        assert target.read_bytes() == new_bytes
-        assert Path(result["backup"]).read_bytes() == old_bytes
+        if startup_fails:
+            assert helper.returncode == 1, stderr.decode(errors="replace")
+            assert result["state"] == "rolled_back"
+            assert target.read_bytes() == old_bytes
+            deadline = time.monotonic() + 5
+            while (tmp_path / "old-runs.marker").read_text().count("started") < 2 and time.monotonic() < deadline:
+                time.sleep(.05)
+            assert (tmp_path / "old-runs.marker").read_text().count("started") == 2
+        else:
+            assert helper.returncode == 0, stderr.decode(errors="replace")
+            assert result["state"] == "installed"
+            assert target.read_bytes() == new_bytes
+            assert Path(result["backup"]).read_bytes() == old_bytes
         assert (tmp_path / "updated.marker").read_text() == "updated"
     finally:
         (tmp_path / "exit.flag").write_text("exit")

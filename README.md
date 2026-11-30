@@ -1,6 +1,6 @@
 # SeeSyst
 
-Current version: **1.0.3**
+Current version: **1.0.4**
 
 SeeSyst is a desktop system monitoring and optimisation application for Windows, built with Python and PySide6 (PyQt).
 
@@ -34,6 +34,7 @@ It combines:
 - CPU and GPU temperature tracking with unit toggle (C/F).
 - Fan and clock-related metrics where available from hardware sensors.
 - System tray behavior for background monitoring.
+- **Highest resource usage by app**, at the bottom of Monitoring, groups processes by basename and ranks the top five CPU, memory, or process-I/O consumers. Sampling runs off the UI thread every 15 seconds, with non-blocking counter deltas and a bounded process cache. CPU is normalized across all logical CPUs. New/inaccessible readings remain unknown; memory working sets can include shared pages and process I/O can include non-disk operations. Per-app GPU attribution is not collected.
 - Background updates stay quiet: alerts and completion feedback appear inside the app, without automatic tray balloons or completion dialogs. Analysis refreshes are deferred while the window is minimized, and chart hover tips require a visible, active window.
 
 
@@ -57,6 +58,7 @@ It combines:
 - Readings update in place: focus changes reuse the loaded data; background refreshes retain the displayed results until new data is ready. Scroll position, selected findings, expanded details, chart views, and AI tabs are preserved. Usage, temperature, and storage charts use fixed-size tabs.
 - Statistics include sample-weighted averages, actual observed peaks, approximate 95th percentiles, and threshold-exceedance frequency.
 - Weekly comparisons, storage growth, available memory, and VRAM pressure where measurements are available. Weekly comparisons are also included in exported reports and optional AI summaries.
+- **Apps in this analysis period** uses the selected time range and focus to show recorded top apps, peaks, averages while listed, and matches near high system CPU, memory, or CPU-temperature readings. These are time associations, not proof of a cause; process I/O does not identify which app filled storage. Older hardware history has no invented app attribution. App summaries are included in manual report exports and optional AI analysis, whose confirmation explicitly mentions app names.
 - Optional AI-assisted analysis using your own provider and API key; no AWS relay is required.
 - Exportable analysis reports.
 
@@ -78,6 +80,8 @@ It combines:
 
 Hardware access and telemetry persistence run in a dedicated Qt worker. The worker owns its native hardware handles and a long-lived SQLCipher connection. Local analysis loads in a separate worker pool; outdated results are discarded when filters change. Cleanup progress notifications are coalesced instead of delaying each file operation.
 
+App resource sampling shares the monitoring worker and respects consent, pause/resume, and the **App resource monitoring** checkbox. Only process basenames and numeric top-app summaries are persisted: no process paths, command lines, window titles, document titles, or PIDs. Hourly history retains at most 20 app names per resource per hour for up to 30 days (or the shorter configured telemetry retention), using the existing encrypted database. Averages describe times an app appeared among the top five, not its usage throughout unobserved or unlisted time. **Delete all data** removes app history too. Cleanup excludes the running application's extracted bundle so it cannot delete its own update dependencies.
+
 Raw observations are retained for **7 days** by default. Mergeable hourly statistics and event history are retained for **365 days**. Set `SEESYST_RAW_RETENTION_DAYS` and `SEESYST_RETENTION_DAYS` before launch to adjust these periods. Maintenance runs on startup and daily while monitoring. Raw observations, summaries, and the migration watermark are written transactionally.
 
 On first launch after upgrading, existing raw observations are streamed into hourly summaries before raw retention is applied. This migration runs in the background and can take time for a large database. Existing daily-average history remains available for charting, but unknown sample counts and peaks are excluded from detailed statistics. Database-open errors preserve the database and any existing backup instead of automatically replacing them.
@@ -96,7 +100,9 @@ Derived telemetry and findings are sent only when you run AI analysis. Cached re
 
 ## GitHub updates
 
-**Settings > Application updates** checks the public [SeeSyst releases](https://github.com/afarrelly90/SeeSyst/releases) feed. Packaged Windows builds can check daily in the background; this can be disabled. Checks and errors stay inside Settings and never open notification windows. Downloads and installation are separate actions: **Download update**, then **Install & restart**.
+**Settings > Application updates** checks the public [SeeSyst releases](https://github.com/afarrelly90/SeeSyst/releases) feed. Packaged Windows builds can check daily in the background; this can be disabled. Checks and errors stay inside Settings. **Download update** verifies a download and then offers **Restart now** or **Later**. The prompt waits until the app is visible and active and current analysis/cleanup has finished, so it does not appear over a minimized app. **Restart to apply** remains available if you choose Later.
+
+The separate **Download, install, and restart automatically** toggle is off by default. Enabling it also enables update checks and authorizes the full update flow without a restart prompt. It waits for current analysis or cleanup to finish and returns automatic updates to the background (tray, or minimized if no tray is available). Disabling it cancels an automatic download and prevents a pending automatic install. Source checkouts cannot enable in-place automatic installation.
 
 The updater accepts only newer stable versions with a matching Windows architecture. It verifies the published file size, SHA-256 checksum, and executable architecture before enabling installation. Downloads come from this repository's GitHub Release assets; a GitHub token or AI API key is not needed. These integrity checks trust the configured GitHub repository; they are not an independent publisher signature.
 
@@ -108,7 +114,7 @@ Source checkouts can check release information but cannot replace the Python int
 
 ### Publishing an update
 
-1. Set `__version__` in `app/version.py` to a new stable `X.Y.Z` version, for example `1.0.4`. Update the README's displayed version to match.
+1. Set `__version__` in `app/version.py` to a new stable `X.Y.Z` version, for example `1.0.5`. Update the README's displayed version to match.
 2. Commit and push the reviewed changes to **main**, or merge a pull request containing the version bump into **main**.
 3. The `Publish Windows release` workflow reads `__version__`, runs tests, builds `SeeSyst-windows-x64.exe`, and generates its `.sha256` file. It automatically creates the matching `vX.Y.Z` tag at the tested commit and publishes the Release after both assets have uploaded.
 
@@ -122,10 +128,10 @@ GitHub Actions must be enabled and the release job must be allowed to write repo
 
 After both stable Releases and their Windows assets have been published:
 
-1. Download `SeeSyst-windows-x64.exe` from an older published Release that includes the updater, for example **v1.0.2**, and run it.
+1. Download `SeeSyst-windows-x64.exe` from an older published Release that includes the updater, for example **v1.0.3**, and run it.
 2. Open **Settings > Application updates** and confirm the installed version matches that older Release.
-3. Select **Check now**. The app should offer the newer published stable version, for example **1.0.3** once that Release is published. A README edit or source commit by itself does not trigger an update.
-4. Select **Download update**, wait for verification, then select **Install & restart**.
+3. Select **Check now**. The app should offer the newer published stable version, for example **1.0.4** once that Release is published. A README edit or source commit by itself does not trigger an update.
+4. Select **Download update**, wait for verification, then choose **Restart now** in the prompt (or **Restart to apply** later). Older clients use **Install & restart** instead.
 5. After restarting, confirm the installed version matches the version offered. Checking again should report no newer stable release, provided another Release has not been published meanwhile.
 
 

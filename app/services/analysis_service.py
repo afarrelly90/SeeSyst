@@ -13,6 +13,7 @@ from app.services import ai_provider_service as ai
 from app.services.utilities import avg, to_datetime
 from app.services.telemetry_store import read_analysis_buckets, read_legacy_daily_points
 from app.services.telemetry_statistics import METRICS, SAMPLE_SECONDS, merge_summaries, percentile
+from app.services.process_resources import read_history as read_process_history
 
 class AnalysisService:
     analysis_keys = ("cpu_usage", "gpu_usage", "ram_usage", "disk_usage", "cpu_temp", "gpu_temp")
@@ -99,6 +100,9 @@ class AnalysisService:
             statistics["metrics"].get(key, {}).get("count", 0) >= 100 for key in result["keys"])
         result["legacy_days"] = sum(bool(point.get("legacy_average_only")) for point in points)
         result["weekly_comparison"] = self.load_weekly_comparison(now)
+        result["process_resources"] = read_process_history(start, end)
+        resources = result["process_resources"]
+        result["data_revision"] += f":apps:{resources.get('last_ts', 0)}:{resources.get('samples', 0)}"
         weekly = result["weekly_comparison"]
         result["data_revision"] += f":week:{int(weekly['period_end'].timestamp())}:{weekly['statistics'].get('last_ts', 0)}:{weekly['statistics']['sample_count']}:{weekly['previous_statistics'].get('last_ts', 0)}:{weekly['previous_statistics']['sample_count']}"
         return result
@@ -288,6 +292,19 @@ class AnalysisService:
                 add("More readings needed", "There are too few readings for the selected measurements to establish a pattern.",
                     "Keep monitoring during typical use and check back after several minutes.", "info", "Insufficient data")
         priority = {"critical": 0, "warning": 1, "info": 2}
+        app_links = {"CPU temperature excursions": ("cpu", "hot_samples", "hot CPU"),
+                     "CPU frequently busy": ("cpu", "busy_samples", "high CPU"),
+                     "Memory pressure signal": ("memory", "busy_samples", "high memory")}
+        apps = series.get("process_resources", {}).get("by_metric", {})
+        for finding in findings:
+            if finding["title"] not in app_links:
+                continue
+            metric, field, label = app_links[finding["title"]]
+            matching = [row for row in apps.get(metric, []) if row.get(field, 0)]
+            if matching:
+                app = max(matching, key=lambda row: row[field])
+                finding["evidence"] += (f" {app['name']} appeared among the top five {metric} consumers near {label} readings "
+                                        f"in {app[field]} app snapshots. This is a time association, not a confirmed cause.")
         return sorted(findings, key=lambda f: priority[f["severity"]])
 
     def measurement_rows(self, series):
@@ -763,6 +780,7 @@ class AnalysisService:
             "trend_alerts": self.analysis_rules(series),
             "recommendation_rows": recommendations,
             "weekly_comparison": self.weekly_payload(series),
+            "process_resources": series.get("process_resources", {}),
         }
 
     def weekly_payload(self, series):
@@ -794,6 +812,7 @@ class AnalysisService:
         summary_disk,
         measurements=None,
         weekly_comparison=None,
+        process_resources=None,
     ):
         trend_items = "".join(f"<li>{escape(item)}</li>" for item in trend_alerts)
         recommendation_rows = "".join(
@@ -822,6 +841,18 @@ class AnalysisService:
             weekly_html = ("<section><h2>What changed since last week?</h2><p>Observed averages for the last seven completed days compared with the seven days before. "
                            "Usage changes are percentage points; temperature changes are degrees. Workloads and monitoring times may differ.</p>"
                            f"<p>{escape(weekly_comparison['summary'])}</p><table><tr><th>Reading</th><th>Last 7 days</th><th>Week before</th><th>Change</th></tr>" + values + "</table></section>")
+        resources_html = ""
+        if process_resources and process_resources.get("samples"):
+            from app.services.process_resources import format_value
+            resource_rows = []
+            for metric, rows in process_resources.get("by_metric", {}).items():
+                for row in rows:
+                    resource_rows.append("<tr>" + "".join(f"<td>{escape(str(value))}</td>" for value in
+                        (metric.upper(), row["name"], format_value(metric, row["average"]), format_value(metric, row["peak"]), row["samples"], row["busy_samples"])) + "</tr>")
+            resources_html = ("<section><h2>Apps observed in this period</h2><p>Top-five app appearances sampled about every 15 seconds. "
+                "Averages and peaks cover only times an app was listed, not the whole period. A match near high system usage does not prove a cause. "
+                "Memory working sets may share pages; process I/O can include non-disk activity. App history is retained for up to 30 days.</p>"
+                "<table><tr><th>Resource</th><th>App</th><th>Average while listed</th><th>Peak</th><th>Appearances</th><th>Near high system readings</th></tr>" + "".join(resource_rows) + "</table></section>")
         return f"""
         <html>
         <head>
@@ -876,6 +907,7 @@ class AnalysisService:
 
             {measurements_html}
             {weekly_html}
+            {resources_html}
             {ai_section}
         </body>
         </html>
@@ -909,6 +941,7 @@ class AnalysisService:
         ai_included,
         measurements=None,
         weekly_comparison=None,
+        process_resources=None,
     ):
         html = self.build_report_html(
             generated_at=generated_at,
@@ -922,6 +955,7 @@ class AnalysisService:
             summary_disk=summary_disk,
             measurements=measurements,
             weekly_comparison=weekly_comparison,
+            process_resources=process_resources,
         )
         self.write_pdf_report(path, html)
 

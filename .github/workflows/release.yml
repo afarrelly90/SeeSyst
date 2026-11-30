@@ -61,6 +61,17 @@ jobs:
         run: python -m pytest --cov=app --cov-report=term-missing --cov-fail-under=80
       - name: Build Windows executable
         run: pyinstaller --noconfirm SeeSyst.spec
+      - name: Check bundled updater components
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $report = Join-Path $pwd 'dist/updater-components.json'
+          $process = Start-Process -FilePath (Join-Path $pwd 'dist/SeeSyst.exe') -ArgumentList @('--check-update-components', $report) -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $report)) { throw 'Packaged updater check failed.' }
+          $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+          foreach ($name in @('frozen', 'pywintypes', 'win32file', 'win32security', 'known_folder')) {
+            if ($result.$name -ne $true) { throw "Missing updater component: $name" }
+          }
       - name: Prepare executable and checksum
         shell: pwsh
         run: |

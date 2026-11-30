@@ -273,6 +273,9 @@ def install_analysis_controls(page):
     ui = page.ui
     page.overview = AnalysisOverview(ui.analysis_scroll_contents)
     ui.analysis_scroll_contents_layout.insertWidget(0, page.overview)
+    from app.pages.resource_panel import ResourcePanel
+    page.resource_panel = ResourcePanel(ui.analysis_scroll_contents, historical=True)
+    ui.analysis_scroll_contents_layout.insertWidget(1, page.resource_panel)
     actions = QWidget(ui.analysis_header_frame)
     actions_layout = QHBoxLayout(actions)
     actions_layout.setContentsMargins(12, 0, 12, 0)

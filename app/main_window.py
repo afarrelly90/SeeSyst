@@ -84,6 +84,7 @@ class MainWindow(QMainWindow):
             self.settings_page.ai_panel.configuration_changed.connect(self.analysis_page.on_ai_configuration_changed)
         if hasattr(self.settings_page, "update_panel"):
             self.settings_page.update_panel.restart_requested.connect(self.quit_application)
+            self.settings_page.update_panel.can_restart = self.update_restart_is_safe
 
         if self.is_production:
             # system tray setup (only in production)
@@ -128,7 +129,7 @@ class MainWindow(QMainWindow):
         dialog.setIcon(QMessageBox.Icon.Information)
         dialog.setWindowTitle("Welcome to SeeSyst")
         dialog.setText(
-            "SeeSyst monitors your system and saves hardware data to a local database on this machine only."
+            "SeeSyst monitors your system and saves hardware readings and top-app resource summaries to an encrypted local database on this machine only."
         )
         dialog.setInformativeText(
             "All data is saved locally and can be deleted anytime in the settings menu. Click I consent to start monitoring."
@@ -262,6 +263,12 @@ class MainWindow(QMainWindow):
                     self.hide()
                     return
         super().changeEvent(event)
+
+    def update_restart_is_safe(self):
+        if getattr(self.analysis_page, "ai_in_progress", False) or getattr(self.analysis_page, "series_loading", False):
+            return False
+        return not any(thread is not None and thread.isRunning() for thread in
+                       (getattr(self.cleanup_page, "scan_thread", None), getattr(self.cleanup_page, "clean_thread", None)))
 
     def shutdown_workers(self):
         for component in (getattr(self, "analysis_page", None), getattr(self, "cleanup_page", None), getattr(self, "settings_page", None), getattr(self, "monitoring_service", None)):

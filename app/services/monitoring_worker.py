@@ -1,11 +1,13 @@
 """Hardware and database objects live exclusively on this worker's thread."""
 import logging
+import time
 from datetime import datetime
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from app.services.telemetry_store import TelemetryStore
 from app.services import system_service
+from app.services import process_resources
 
 logger = logging.getLogger(__name__)
 
@@ -13,17 +15,22 @@ logger = logging.getLogger(__name__)
 class MonitoringWorker(QObject):
     ready = Signal(list)
     collected = Signal(dict)
+    resources_collected = Signal(dict)
     failed = Signal(str)
     cleared = Signal()
     stopped = Signal()
 
-    def __init__(self, running=False):
+    def __init__(self, running=False, resources_enabled=True):
         super().__init__()
         self.running = running
         self.store = None
         self.timer = None
         self.snapshot = None
         self.last_maintenance = None
+        self.resources_enabled = resources_enabled
+        self.process_sampler = process_resources.ProcessSampler()
+        self.resource_due = 0
+        self.resource_window = {}
 
     @Slot()
     def initialize(self):
@@ -56,6 +63,18 @@ class MonitoringWorker(QObject):
         else:
             self.timer.stop()
             self.snapshot = None
+            self.process_sampler.reset()
+            self.resource_due = 0
+            self.resource_window = {}
+
+    @Slot(bool)
+    def set_resources_enabled(self, enabled):
+        self.resources_enabled = enabled
+        self.process_sampler.reset()
+        self.resource_due = 0
+        self.resource_window = {}
+        if not enabled:
+            self.resources_collected.emit({"disabled": True})
 
     @Slot()
     def collect(self):
@@ -67,6 +86,22 @@ class MonitoringWorker(QObject):
             stats["timestamp"] = datetime.now()
             self.store.save(stats)
             self.collected.emit(stats)
+            if self.resources_enabled:
+                for key in ("cpu", "ram", "cpu_temp", "disk_active_time"):
+                    value = stats.get(key)
+                    if process_resources.number(value):
+                        self.resource_window[key] = max(self.resource_window.get(key, value), value)
+            if self.resources_enabled and time.monotonic() >= self.resource_due:
+                self.resource_due = time.monotonic() + process_resources.INTERVAL
+                try:
+                    resources = self.process_sampler.collect()
+                    process_resources.save_snapshot(self.store.connection, resources, self.resource_window)
+                    self.resources_collected.emit(resources)
+                except Exception:
+                    logger.exception("App resource sampling failed")
+                    self.resources_collected.emit({"error": "App readings are unavailable; hardware monitoring continues."})
+                finally:
+                    self.resource_window = {}
             if self.last_maintenance != stats["timestamp"].date():
                 self.store.maintain()
                 self.last_maintenance = stats["timestamp"].date()
@@ -81,6 +116,9 @@ class MonitoringWorker(QObject):
                 raise RuntimeError("Monitoring storage is not ready yet. Please try again shortly.")
             self.store.clear()
             self.snapshot = None
+            self.process_sampler.reset()
+            self.resource_due = 0
+            self.resource_window = {}
             self.cleared.emit()
         except Exception as exc:
             logger.exception("Could not delete monitoring data")

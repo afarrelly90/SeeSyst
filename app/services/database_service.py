@@ -211,6 +211,8 @@ def init_db(connection=None):
                 conn.execute(f"ALTER TABLE stats ADD COLUMN {column} REAL")
         conn.execute("CREATE TABLE IF NOT EXISTS telemetry_rollups (bucket INTEGER PRIMARY KEY, summary TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS telemetry_metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        from app.services.process_resources import initialize_history
+        initialize_history(conn)
         conn.commit()
     finally:
         if connection is None:
@@ -356,6 +358,9 @@ def finalize_old_stats(connection=None):
         conn.execute("DELETE FROM stats WHERE timestamp < ?", (cutoff,))
 
         conn.execute("DELETE FROM telemetry_rollups WHERE bucket < ?", (int((now - timedelta(days=RETENTION_DAYS)).timestamp()) // 3600 * 3600,))
+        process_cutoff = (int((now - timedelta(days=min(RETENTION_DAYS, 30))).timestamp()) + 3599) // 3600 * 3600
+        conn.execute("DELETE FROM process_resource_hourly WHERE bucket < ?", (process_cutoff,))
+        conn.execute("DELETE FROM process_resource_coverage WHERE bucket < ?", (process_cutoff,))
 
         # apply retention to other tables
         conn.execute("DELETE FROM daily_stats WHERE date < ?", (daily_cutoff,))
@@ -534,6 +539,7 @@ def has_saved_data():
                 (SELECT COUNT(*) FROM stats) +
                 (SELECT COUNT(*) FROM daily_stats) +
                 (SELECT COUNT(*) FROM telemetry_rollups) +
+                (SELECT COUNT(*) FROM process_resource_hourly) +
                 (SELECT COUNT(*) FROM cleanup_history) +
                 (SELECT COUNT(*) FROM alert_history) +
                 (SELECT COUNT(*) FROM analysis_report_history)
@@ -551,6 +557,8 @@ def clear_all_data(connection=None):
     conn = connection if connection is not None else connect_sqlCipher()
     try:
         conn.execute("DELETE FROM telemetry_rollups")
+        conn.execute("DELETE FROM process_resource_hourly")
+        conn.execute("DELETE FROM process_resource_coverage")
         conn.execute("DELETE FROM telemetry_metadata")
         conn.execute("DELETE FROM stats")
         conn.execute("DELETE FROM daily_stats")
