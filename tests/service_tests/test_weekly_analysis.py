@@ -90,6 +90,25 @@ def test_ai_weekly_payload_is_json_serializable_with_explicit_coverage_and_units
     assert "Celsius or percentage points" in payload["note"]
 
 
+def test_ai_readings_use_measured_averages_and_threshold_frequency_in_celsius():
+    summary = {}
+    for index, temperature in enumerate((60, 90)):
+        add_sample(summary, 1000 + index * 3, {"cpu_usage": 10 + index * 40, "gpu_temp": temperature})
+    series = {"points": [], "statistics": summary, "keys": AnalysisService.analysis_keys,
+              "process_resources": {"samples": 2}, "coverage": .29, "observed_seconds": 6}
+    payload = AnalysisService(DisplayUnits("F")).ai_payload(series, "Last 7 days", "All Metrics")
+    gpu = payload["measured_metrics"]["gpu_temp"]
+    assert gpu["average"] == 75
+    assert gpu["peak"] == 90
+    assert gpu["fraction_at_or_above_threshold"] == .5
+    assert payload["measured_metrics"]["cpu_usage"]["average"] == 30
+    assert payload["measured_metrics"]["ram_usage"]["average"] is None
+    assert "Top-app summaries" in payload["observation_note"]
+    assert "not hardware safety limits" in payload["observation_note"]
+    assert payload["process_resources"]["samples"] == 2
+    json.dumps(payload, allow_nan=False)
+
+
 def test_report_includes_weekly_comparison_and_escapes_its_values():
     service = AnalysisService(DisplayUnits("C"))
     html = service.build_report_html(datetime.now(), "Last 7 days", "All Metrics", [], [], "", "CPU", "RAM", "Disk",

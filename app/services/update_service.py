@@ -96,6 +96,18 @@ def _read_response(response, size, url):
         raise RuntimeError(_connection_message(exc, url)) from None
 
 
+def https_context():
+    """Use native Windows chain building and managed certificate stores.
+
+    Keep this scoped to the updater; do not patch ssl globally or retry with
+    verification disabled. urllib still applies the configured proxy rules.
+    """
+    if sys.platform == "win32":
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    return ssl.create_default_context()
+
+
 def open_url(url, timeout=20):
     if not _allowed_url(url):
         raise ValueError("Updates must come from the configured GitHub repository over HTTPS.")
@@ -103,7 +115,9 @@ def open_url(url, timeout=20):
         "Accept": "application/vnd.github+json" if url == LATEST_URL else "application/octet-stream",
         "X-GitHub-Api-Version": "2022-11-28"})
     try:
-        return urllib.request.build_opener(GitHubRedirects()).open(request, timeout=timeout)
+        return urllib.request.build_opener(
+            GitHubRedirects(), urllib.request.HTTPSHandler(context=https_context())
+        ).open(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
         if exc.code == 404 and url == LATEST_URL:
             exc.close()
@@ -245,9 +259,11 @@ def verify_runtime_components():
     from win32com.shell import shell, shellcon
     _security_attributes()
     common = shell.SHGetFolderPath(0, shellcon.CSIDL_COMMON_APPDATA, 0, 0)
+    context = https_context()
     return {"frozen": bool(getattr(sys, "frozen", False)), "pywintypes": bool(pywintypes.SECURITY_ATTRIBUTES),
             "win32file": bool(win32file.CreateFile), "win32security": bool(win32security.GetNamedSecurityInfo),
-            "known_folder": bool(common)}
+            "known_folder": bool(common), "windows_trust": type(context).__module__.startswith("truststore"),
+            "https_verified": context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED}
 
 
 def _secure_directory(path):

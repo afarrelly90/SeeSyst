@@ -211,8 +211,18 @@ def analyse(config, api_key, telemetry, timeout=30):
         "Respect missing sensors, observation coverage, sampling estimates, and historic average-only data. "
         "High utilisation may be expected for the workload. Do not claim confirmed throttling, hardware failure, process attribution, "
         "or causes that were not measured. Separate evidence, plausible explanations, and uncertainty. Compare previous periods only when available. "
-        "Return plain text with SUMMARY:, ISSUES:, and RECOMMENDATIONS: headings. Give a useful summary, up to five evidence-backed issues, "
-        "and practical prioritised actions. If data is insufficient, say so instead of calling the system healthy."
+        "Write for a PC owner, using short, direct sentences and familiar language. Lead with what needs attention, not a description of the report. "
+        "Return exactly three sections with SUMMARY:, ISSUES:, and RECOMMENDATIONS: headings. Use Markdown bold labels and lists, never HTML or tables. "
+        "SUMMARY: at most 90 words in four short labelled lines: **Main finding:** the most important measured signal and one supporting number; "
+        "**Change:** one meaningful change versus the previous week, or say comparison is unavailable/too limited; "
+        "**Next step:** the single most useful action; **Coverage:** observed hours/coverage and the main limitation. "
+        "ISSUES: at most three bullets, highest priority first. Each must have **a short title:** a concrete reading/frequency and why it matters, "
+        "at most 45 words each. Say 'No additional concern established from the available readings' if appropriate; do not fill the list with minor peaks. "
+        "RECOMMENDATIONS: at most three numbered steps, at most 40 words each. Use **an action title:** what to do and what reading/symptom to check afterward. "
+        "Avoid repeating the summary or listing every metric. Do not invent configurable sampling controls, app history, workload context, or hardware limits. "
+        "Low coverage means unobserved time, not necessarily a sampling problem; suggest keeping monitoring on during normal use rather than increasing frequency. "
+        "App names and matches describe observed top-app appearances, not confirmed causes or whole-period usage. "
+        "No measured fault does not establish safety or rule out hardware problems. If data is insufficient, say so instead of calling the system healthy."
     )
     payload = {"model": config.model, "messages": [{"role": "system", "content": instructions},
                {"role": "user", "content": "Analyse this system telemetry:\n" + json.dumps(telemetry, allow_nan=False)}]}

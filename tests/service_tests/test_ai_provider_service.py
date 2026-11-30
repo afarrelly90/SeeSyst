@@ -36,6 +36,9 @@ def test_direct_request_authenticates_without_putting_key_in_telemetry(monkeypat
     assert body["model"] == "test-chat-model"
     assert "coverage" in body["messages"][0]["content"]
     assert "confirmed throttling" in body["messages"][0]["content"]
+    assert "at most 90 words" in body["messages"][0]["content"]
+    assert "**Main finding:**" in body["messages"][0]["content"]
+    assert "rather than increasing frequency" in body["messages"][0]["content"]
     assert "SUMMARY" in result
 
 

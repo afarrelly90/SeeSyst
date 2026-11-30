@@ -308,7 +308,8 @@ def test_build_report_html_includes_ai_section_only_when_text_present():
     )
     assert "Range: Last 7 days</span> <span class='chip'>Focus: All Metrics" in html_with_ai
     assert "<h2>AI Analysis</h2>" in html_with_ai
-    assert "Line one<br>Line two" in html_with_ai
+    assert "Line one" in html_with_ai and "Line two" in html_with_ai
+    assert '<p style="margin:' in html_with_ai
 
     html_without_ai = service.build_report_html(
         generated_at=analysis_mod.datetime(2026, 4, 19, 9, 30, 0),

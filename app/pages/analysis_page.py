@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QFileDialog, QHeaderView, QMessageBox, QTableWidge
 from app.services.utilities import hover_tip_allowed
 from app.services.analysis_service import AnalysisService
 from app.services import ai_provider_service as ai
+from app.services.ai_report_format import render_section
 from app.pages.analysis_widgets import install_analysis_controls
 
 
@@ -775,15 +776,17 @@ class AnalysisPage(QObject):
         self.ui.ai_analysis_status_value.setText(status_text)
 
     def set_ai_sections(self, summary_text, issues, recommendations):
-        values = ((self.ui.ai_summary_output, summary_text or "No summary returned."),
-                  (self.ui.ai_issues_output, "\n".join(f"- {item}" for item in issues) if issues else "No issues found."),
-                  (self.ui.ai_recommendations_output, "\n".join(f"- {item}" for item in recommendations) if recommendations else "No recommendations found."))
-        for widget, text in values:
-            if callable(getattr(widget, "toPlainText", None)) and widget.toPlainText() == text:
+        values = ((self.ui.ai_summary_output, summary_text or "No summary returned.", "summary"),
+                  (self.ui.ai_issues_output, issues or ["No findings returned; this does not establish that the system is healthy."], "issues"),
+                  (self.ui.ai_recommendations_output, recommendations or ["No next steps returned."], "recommendations"))
+        for widget, content, kind in values:
+            html = render_section(content, kind)
+            if getattr(widget, "_report_html", None) == html:
                 continue
             scrollbar = widget.verticalScrollBar() if callable(getattr(widget, "verticalScrollBar", None)) else None
             position = scrollbar.value() if scrollbar else 0
-            widget.setPlainText(text)
+            widget.setHtml(html)
+            widget._report_html = html
             if scrollbar:
                 scrollbar.setValue(position)
 

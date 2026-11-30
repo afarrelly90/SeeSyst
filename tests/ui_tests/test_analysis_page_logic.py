@@ -73,6 +73,9 @@ class DummyPlainText:
     def setPlainText(self, value):
         self.text = value
 
+    def setHtml(self, value):
+        self.text = value
+
 
 class DummyListItem:
     def __init__(self, text):

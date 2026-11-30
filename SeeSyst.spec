@@ -37,6 +37,8 @@ a = Analysis(
         'win32file',
         'win32security',
         'win32com.shell.shell',
+        'truststore',
+        'truststore._windows',
     ] + np_hidden + pg_hidden,
     hookspath=[],
     hooksconfig={},

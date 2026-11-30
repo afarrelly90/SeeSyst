@@ -69,7 +69,7 @@ jobs:
           $process = Start-Process -FilePath (Join-Path $pwd 'dist/SeeSyst.exe') -ArgumentList @('--check-update-components', $report) -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $report)) { throw 'Packaged updater check failed.' }
           $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
-          foreach ($name in @('frozen', 'pywintypes', 'win32file', 'win32security', 'known_folder')) {
+          foreach ($name in @('frozen', 'pywintypes', 'win32file', 'win32security', 'known_folder', 'windows_trust', 'https_verified')) {
             if ($result.$name -ne $true) { throw "Missing updater component: $name" }
           }
       - name: Prepare executable and checksum

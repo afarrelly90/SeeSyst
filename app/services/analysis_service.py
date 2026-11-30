@@ -10,6 +10,7 @@ from PySide6.QtPrintSupport import QPrinter
 from app.services.database_service import get_daily_averages, get_recent_stats, save_analysis_report_history
 from app.services.settings_service import report_export_history_enabled
 from app.services import ai_provider_service as ai
+from app.services import ai_report_format
 from app.services.utilities import avg, to_datetime
 from app.services.telemetry_store import read_analysis_buckets, read_legacy_daily_points
 from app.services.telemetry_statistics import METRICS, SAMPLE_SECONDS, merge_summaries, percentile
@@ -725,10 +726,23 @@ class AnalysisService:
                 }
             )
 
+        measured = {}
+        for key in self.analysis_keys:
+            item = series.get("statistics", {}).get("metrics", {}).get(key, {})
+            count = item.get("count", 0)
+            measured[key] = {
+                "valid_readings": count,
+                "average": item.get("sum", 0) / count if count else None,
+                "peak": item.get("max") if count else None,
+                "investigation_threshold": METRICS[key][2],
+                "fraction_at_or_above_threshold": item.get("high_count", 0) / count if count else None,
+            }
+
         return {
             "generated_at": datetime.now().isoformat(timespec="seconds"),
             "selected_range": range_text,
             "metric_focus": metric_text,
+            "measured_metrics": measured,
             "range_key": series.get("range_key", self.range_key(range_text)),
             "range_days": {
                 "1h": 1 / 24,
@@ -743,7 +757,7 @@ class AnalysisService:
             "coverage_fraction": series.get("coverage"),
             "observed_hours_estimate": series.get("observed_seconds", 0) / 3600,
             "data_revision": series.get("data_revision"),
-            "observation_note": "Durations are sampling estimates; gaps are unobserved. No process or confirmed throttling data is available.",
+            "observation_note": "Durations are sampling estimates; gaps are unobserved. Investigation thresholds are app signals, not hardware safety limits. Top-app summaries, when present, cover only listed appearances; timing matches do not establish causes. Per-app GPU usage and confirmed throttling are not measured.",
             "latest_snapshot": {
                 "cpu_usage": latest.get("cpu_usage"),
                 "gpu_usage": latest.get("gpu_usage"),
@@ -831,7 +845,7 @@ class AnalysisService:
         if ai_text:
             ai_section = (
                 "<section><h2>AI Analysis</h2>"
-                f"<div class='ai-block'>{escape(ai_text).replace(chr(10), '<br>')}</div>"
+                f"<div class='ai-block'>{ai_report_format.report_html(ai_text)}</div>"
                 "</section>"
             )
 
@@ -974,103 +988,7 @@ class AnalysisService:
         return ai.analyse(config, key, telemetry_payload, timeout)
 
     def split_sections(self, analysis_text):
-        sections = {
-            "summary": "",
-            "issues": [],
-            "recommendations": [],
-        }
-
-        lines = analysis_text.splitlines()
-        current_section = None
-        seen_summary_header = False
-        preface_lines = []
-
-        def split_inline_header(text):
-            normalized = text.upper().strip("*# -")
-            for section_name, aliases in {
-                "summary": ("SUMMARY", "EXECUTIVE SUMMARY", "HEALTH SUMMARY", "OVERVIEW"),
-                "issues": ("ISSUES",),
-                "recommendations": ("RECOMMENDATIONS",),
-            }.items():
-                for alias in aliases: # split inline content by the aliases of the headers
-                    if normalized.startswith(alias):
-                        suffix = normalized[len(alias):].lstrip(" :.-")
-                        if suffix == "":
-                            return section_name, ""
-                        idx = text.upper().find(alias)
-                        if idx >= 0:
-                            original_tail = text[idx + len(alias):].lstrip(" :.-")
-                            return section_name, original_tail.strip()
-                        return section_name, ""
-            return None, ""
-
-        for line in lines:
-            line_stripped = line.strip()
-            if not line_stripped:
-                continue
-
-            section_name, inline_content = split_inline_header(line_stripped)
-
-            if section_name == "summary":
-                current_section = "summary"
-                seen_summary_header = True
-                if inline_content:
-                    cleaned = inline_content.lstrip("*#-• ").rstrip("*_` ").strip()
-                    if cleaned:
-                        sections["summary"] += cleaned + " "
-                continue
-            elif section_name == "issues":
-                if not seen_summary_header and preface_lines and not sections["summary"]:
-                    sections["summary"] = " ".join(preface_lines).strip()
-                current_section = "issues"
-                if inline_content:
-                    cleaned = inline_content.lstrip("-*•").strip()
-                    if cleaned:
-                        sections["issues"].append(cleaned)
-                continue
-            elif section_name == "recommendations":
-                if not seen_summary_header and preface_lines and not sections["summary"]:
-                    sections["summary"] = " ".join(preface_lines).strip()
-                current_section = "recommendations"
-                if inline_content:
-                    cleaned = inline_content.lstrip("-*•").strip()
-                    if cleaned:
-                        sections["recommendations"].append(cleaned)
-                continue
-
-            if current_section == "summary":
-                cleaned = line_stripped.lstrip("*#-• ").rstrip("*_` ").strip()
-                if cleaned:
-                    sections["summary"] += cleaned + " "
-            elif current_section == "issues":
-                cleaned = line_stripped.lstrip("-*•").strip()
-                if cleaned:
-                    sections["issues"].append(cleaned)
-            elif current_section == "recommendations":
-                cleaned = line_stripped.lstrip("-*•").strip()
-                if cleaned:
-                    sections["recommendations"].append(cleaned)
-            else:
-                preface_lines.append(line_stripped)
-
-        if not sections["summary"] and preface_lines:
-            sections["summary"] = " ".join(preface_lines).strip()
-
-        sections["summary"] = sections["summary"].lstrip("*#-• ").rstrip("*_` ").strip()
-        summary_normalized = sections["summary"].lower().strip(" .:-")
-        summary_placeholders = {
-            "no summary returned",
-            "summary not available",
-            "summary unavailable",
-            "no summary",
-            "n/a",
-            "na",
-            "none",
-        }
-        if summary_normalized in summary_placeholders:
-            sections["summary"] = ""
-
-        return sections
+        return ai_report_format.split_sections(analysis_text)
 
     def convert_temps_in_text(self, text):
         # get the user's preferred temperature unit for conversion

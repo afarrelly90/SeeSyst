@@ -7,6 +7,8 @@ import ssl
 import struct
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -60,6 +62,44 @@ def failing_opener(monkeypatch, failure):
         raise failure
     monkeypatch.setattr(updates.urllib.request, "build_opener", lambda *_args: SimpleNamespace(open=fail))
     monkeypatch.setattr(updates.urllib.request, "getproxies", lambda: {})
+
+
+def test_windows_native_tls_keeps_certificate_and_hostname_verification():
+    context = updates.https_context()
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname
+    if sys.platform == "win32":
+        assert type(context).__module__.startswith("truststore")
+
+
+def test_update_check_and_download_hosts_use_the_verified_context_without_global_ssl_patching(monkeypatch):
+    original_context = ssl.SSLContext
+    calls = []
+    def build(*handlers):
+        https = next(handler for handler in handlers if isinstance(handler, urllib.request.HTTPSHandler))
+        assert https._context.verify_mode == ssl.CERT_REQUIRED
+        assert https._context.check_hostname
+        assert any(isinstance(handler, updates.GitHubRedirects) for handler in handlers)
+        return SimpleNamespace(open=lambda request, timeout: calls.append(request.full_url) or io.BytesIO(b"ok"))
+    monkeypatch.setattr(updates.urllib.request, "build_opener", build)
+    for url in (updates.LATEST_URL, updates._release_asset_url("v1.0.5", "SeeSyst-windows-x64.exe"),
+                "https://release-assets.githubusercontent.com/test"):
+        with updates.open_url(url) as response:
+            assert response.read() == b"ok"
+    assert len(calls) == 3
+    assert ssl.SSLContext is original_context
+
+
+def test_certificate_failure_is_not_retried_with_verification_disabled(monkeypatch):
+    calls = []
+    def failed(request, timeout):
+        calls.append(request.full_url)
+        raise urllib.error.URLError(ssl.SSLCertVerificationError(1, "private certificate detail"))
+    monkeypatch.setattr(updates.urllib.request, "build_opener", lambda *_: SimpleNamespace(open=failed))
+    with pytest.raises(RuntimeError, match="certificate") as error:
+        updates.check_latest()
+    assert calls == [updates.LATEST_URL]
+    assert "private certificate detail" not in str(error.value)
 
 
 @pytest.mark.parametrize("reason,expected", [

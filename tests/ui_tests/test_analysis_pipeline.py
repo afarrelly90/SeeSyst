@@ -247,6 +247,35 @@ def test_refreshing_cached_ai_preserves_the_selected_tab_and_text_selection(anal
     assert page.ui.ai_summary_output.textCursor().selectedText() == selection
 
 
+def test_ai_reports_render_bold_labels_and_numbered_actions_without_html_injection(analysis_page):
+    page, _store, _units, _window = analysis_page
+    text = """SUMMARY:
+- **Main finding:** GPU heat needs checking: peak 88 C.
+- **Change:** Prior-week comparison is limited.
+- **Next step:** Watch temperature during a game.
+- **Coverage:** 29% observed; other time is unknown.
+ISSUES:
+- **GPU heat:** 5.2% of valid readings exceeded the app threshold.
+RECOMMENDATIONS:
+- 1. **Check cooling:** Observe fan operation under GPU load.
+- 2. **Keep monitoring:** Include normal use.
+"""
+    sections = page.analysis_service.split_sections(text)
+    page.set_ai_sections(sections["summary"], sections["issues"], sections["recommendations"])
+    summary = page.ui.ai_summary_output
+    assert "**" not in summary.toPlainText()
+    assert "Main finding:" in summary.toPlainText()
+    assert "font-weight:700" in summary.toHtml()
+    actions = page.ui.ai_recommendations_output
+    assert actions.document().firstBlock().textList().count() == 2
+    assert actions.document().firstBlock().textList().format().style().name == "ListDecimal"
+    assert "2. " not in actions.toPlainText()
+    page.set_ai_sections('<img src="file:///private"><script>bad()</script>', [], [])
+    assert '<img src="file:///private">' in summary.toPlainText()
+    assert "<img " not in summary.toHtml()
+    assert "does not establish" in page.ui.ai_issues_output.toPlainText()
+
+
 def test_chart_palette_changes_with_the_theme_without_refreshing_data(analysis_page, qtbot):
     from PySide6.QtWidgets import QApplication
     from app.services.settings_service import apply_theme

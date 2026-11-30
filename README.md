@@ -1,6 +1,6 @@
 # SeeSyst
 
-Current version: **1.0.4**
+Current version: **1.0.5**
 
 SeeSyst is a desktop system monitoring and optimisation application for Windows, built with Python and PySide6 (PyQt).
 
@@ -59,7 +59,7 @@ It combines:
 - Statistics include sample-weighted averages, actual observed peaks, approximate 95th percentiles, and threshold-exceedance frequency.
 - Weekly comparisons, storage growth, available memory, and VRAM pressure where measurements are available. Weekly comparisons are also included in exported reports and optional AI summaries.
 - **Apps in this analysis period** uses the selected time range and focus to show recorded top apps, peaks, averages while listed, and matches near high system CPU, memory, or CPU-temperature readings. These are time associations, not proof of a cause; process I/O does not identify which app filled storage. Older hardware history has no invented app attribution. App summaries are included in manual report exports and optional AI analysis, whose confirmation explicitly mentions app names.
-- Optional AI-assisted analysis using your own provider and API key; no AWS relay is required.
+- Optional AI-assisted analysis using your own provider and API key; no AWS relay is required. AI reports use short **Main finding**, **Change**, **Next step**, and **Coverage** summary lines, followed by up to three evidence-based findings and three prioritised actions. Bold labels and numbered steps render in the page and exported reports; raw provider HTML, links, and images are never embedded. Cached reports receive the formatting too; run analysis again for the shorter wording.
 - Exportable analysis reports.
 
 ![Analysis page](images/analysis.png)
@@ -86,7 +86,7 @@ Raw observations are retained for **7 days** by default. Mergeable hourly statis
 
 On first launch after upgrading, existing raw observations are streamed into hourly summaries before raw retention is applied. This migration runs in the background and can take time for a large database. Existing daily-average history remains available for charting, but unknown sample counts and peaks are excluded from detailed statistics. Database-open errors preserve the database and any existing backup instead of automatically replacing them.
 
-Coverage and time-above-threshold values are **estimates based on the nominal three-second sampling interval**. They describe monitored observations, not the computer's behaviour while the app was stopped, paused, or offline. Percentiles use histograms with 1°C or one-percentage-point bins. High utilisation or temperature is a signal to investigate, not proof of thermal throttling or a particular application's behaviour. Process attribution, confirmed throttling, and per-drive latency are not currently collected.
+Coverage and time-above-threshold values are **estimates based on the nominal three-second sampling interval**. They describe monitored observations, not the computer's behaviour while the app was stopped, paused, or offline. Percentiles use histograms with 1°C or one-percentage-point bins. High utilisation or temperature is a signal to investigate, not proof of thermal throttling or a particular application's behaviour. Confirmed process causation, thermal throttling, and per-drive latency are not currently measured.
 
 AI analysis remains optional. Configure **Settings > AI analysis** with Groq, OpenAI, Google Gemini, or a custom OpenAI-compatible service. Select a chat-capable model your account supports and enter your own API key. **Check key / load models** lists models without sending monitoring data. Save the settings, then use **Run AI Analysis** on the Analysis page.
 
@@ -106,7 +106,7 @@ The separate **Download, install, and restart automatically** toggle is off by d
 
 The updater accepts only newer stable versions with a matching Windows architecture. It verifies the published file size, SHA-256 checksum, and executable architecture before enabling installation. Downloads come from this repository's GitHub Release assets; a GitHub token or AI API key is not needed. These integrity checks trust the configured GitHub repository; they are not an independent publisher signature.
 
-An up-to-date app reports that no newer published stable release is available and shows its installed version. A failed connection means the update status could not be checked, even if you already have the latest version. Connection errors distinguish certificate validation, DNS, timeouts, proxy authentication, GitHub rate limits, and blocked or interrupted connections. The updater honours configured proxy settings and keeps HTTPS certificate verification enabled. See [Python's proxy handling](https://docs.python.org/3.12/library/urllib.request.html#urllib.request.getproxies) for how environment and Windows settings are used.
+An up-to-date app reports that no newer published stable release is available and shows its installed version. A failed connection means the update status could not be checked, even if you already have the latest version. Connection errors distinguish certificate validation, DNS, timeouts, proxy authentication, GitHub rate limits, and blocked or interrupted connections. The updater honours configured proxy settings and uses Windows-native certificate-chain validation through [truststore](https://truststore.readthedocs.io/en/stable/), including the system's trusted roots and missing intermediate certificates. Certificate and hostname verification remain enabled for checks, checksums, and downloads; there is no unverified fallback. A PC with an invalid clock, untrusted inspection certificate, or blocked network can still fail validation. See [Python's proxy handling](https://docs.python.org/3.12/library/urllib.request.html#urllib.request.getproxies) for how environment and Windows settings are used.
 
 The packaged application already requests administrator access for hardware monitoring. Updates are staged in an administrator-owned `%ProgramData%\SeeSystUpdater` directory, with protected permissions. A hidden Windows PowerShell helper waits for the running application to exit, replaces the executable, keeps a `.SeeSyst-*.previous` backup beside it, and restarts the app. Replacement/start failures are reported inline on the next launch, with rollback attempted when replacement or early startup fails. The updater does not replace monitoring databases, settings, or saved API keys. Confirmed old executable backups can be removed manually when no longer needed.
 
@@ -114,7 +114,7 @@ Source checkouts can check release information but cannot replace the Python int
 
 ### Publishing an update
 
-1. Set `__version__` in `app/version.py` to a new stable `X.Y.Z` version, for example `1.0.5`. Update the README's displayed version to match.
+1. Set `__version__` in `app/version.py` to a new stable `X.Y.Z` version, for example `1.0.6`. Update the README's displayed version to match.
 2. Commit and push the reviewed changes to **main**, or merge a pull request containing the version bump into **main**.
 3. The `Publish Windows release` workflow reads `__version__`, runs tests, builds `SeeSyst-windows-x64.exe`, and generates its `.sha256` file. It automatically creates the matching `vX.Y.Z` tag at the tested commit and publishes the Release after both assets have uploaded.
 
@@ -128,9 +128,9 @@ GitHub Actions must be enabled and the release job must be allowed to write repo
 
 After both stable Releases and their Windows assets have been published:
 
-1. Download `SeeSyst-windows-x64.exe` from an older published Release that includes the updater, for example **v1.0.3**, and run it.
+1. Download `SeeSyst-windows-x64.exe` from an older published Release that includes the updater, for example **v1.0.4**, and run it.
 2. Open **Settings > Application updates** and confirm the installed version matches that older Release.
-3. Select **Check now**. The app should offer the newer published stable version, for example **1.0.4** once that Release is published. A README edit or source commit by itself does not trigger an update.
+3. Select **Check now**. The app should offer the newer published stable version, for example **1.0.5** once that Release is published. A README edit or source commit by itself does not trigger an update.
 4. Select **Download update**, wait for verification, then choose **Restart now** in the prompt (or **Restart to apply** later). Older clients use **Install & restart** instead.
 5. After restarting, confirm the installed version matches the version offered. Checking again should report no newer stable release, provided another Release has not been published meanwhile.
 
