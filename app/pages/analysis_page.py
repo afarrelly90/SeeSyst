@@ -4,9 +4,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import pyqtgraph as pg
-from PySide6.QtCore import QObject, QSettings, Qt, QThread, Signal, QRunnable, QThreadPool, QTimer
+from PySide6.QtCore import QObject, QSettings, Qt, QThread, Signal, QRunnable, QThreadPool, QTimer, QEvent
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import QFileDialog, QHeaderView, QMessageBox, QTableWidgetItem, QToolTip, QWidget
+from PySide6.QtWidgets import QFileDialog, QHeaderView, QMessageBox, QTableWidgetItem, QToolTip, QWidget, QTabWidget
 
 from app.services.utilities import hover_tip_allowed
 from app.services.analysis_service import AnalysisService
@@ -88,6 +88,7 @@ class AnalysisPage(QObject):
         self.ai_cache_key = "analysis/ai_cache_v3"
         self.current_series = None
         self.current_context = None
+        self.series_loading = False
         self.series_generation = 0
         self.use_async_series = True
         self.series_pool = QThreadPool(self)
@@ -95,6 +96,10 @@ class AnalysisPage(QObject):
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setSingleShot(True)
         self.refresh_timer.timeout.connect(self._start_series_load)
+        self.theme_timer = QTimer(self)
+        self.theme_timer.setSingleShot(True)
+        self.theme_timer.timeout.connect(self._apply_plot_palette)
+        self.shutting_down = False
         self.last_series_refresh = datetime.min
         install_analysis_controls(self)
         self.last_ai_analysis_text = ""
@@ -116,6 +121,7 @@ class AnalysisPage(QObject):
         self.ui.ai_recommendations_output.setAcceptRichText(True)
         self.ui.ai_analysis_outputs.setCurrentIndex(0)
         self.setup_plot()
+        self.ui.analysis_page.installEventFilter(self)
         self.setup_recs_table()
         self.bind()
         self.refresh()
@@ -146,6 +152,11 @@ class AnalysisPage(QObject):
         self.colors = {"cpu_usage": "#2579c2", "gpu_usage": "#b45de6", "ram_usage": "#35b96c",
                        "disk_usage": "#db922f", "cpu_temp": "#d94848", "gpu_temp": "#e368a0"}
         self.plots = {}
+        self.chart_tabs = QTabWidget(self.ui.analysis_chart_container)
+        self.chart_tabs.setAccessibleName("Analysis chart categories")
+        self.ui.analysis_chart_container_layout.addWidget(self.chart_tabs, 1)
+        self.chart_user_ranges = set()
+        self.chart_range_key = None
         for category, label in (("usage", "Utilisation (%)"), ("thermals", "Temperature"), ("storage", "Used capacity (%)")):
             plot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem(orientation="bottom")})
             plot.showGrid(x=False, y=True, alpha=0.2)
@@ -153,6 +164,7 @@ class AnalysisPage(QObject):
             plot.setLabel("bottom", "Time")
             plot.setMenuEnabled(False)
             plot.setMouseEnabled(x=True, y=False)
+            plot.getViewBox().sigRangeChangedManually.connect(lambda _axes, key=category: self.chart_user_ranges.add(key))
             plot.setDownsampling(auto=False, mode="peak")
             plot.setClipToView(True)
             plot.setMinimumHeight(180)
@@ -161,9 +173,9 @@ class AnalysisPage(QObject):
             if category != "thermals":
                 plot.setYRange(0, 100, padding=0.02)
             self.plots[category] = plot
-            self.ui.analysis_chart_container_layout.addWidget(plot)
+            self.chart_tabs.addTab(plot, {"usage": "Usage", "thermals": "Temperatures", "storage": "Storage"}[category])
         self.analysis_plot = self.plots["usage"]
-        self.ui.analysis_chart_placeholder.hide()
+        self.ui.analysis_chart_placeholder.setVisible(True)
         self.series_curves = {}
         self.curve_plots = {}
         for key, color in self.colors.items():
@@ -203,6 +215,19 @@ class AnalysisPage(QObject):
                 """
             )
 
+    def eventFilter(self, target, event):
+        if (not self.shutting_down and target is self.ui.analysis_page
+                and event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange)):
+            self.theme_timer.start(0)
+        return super().eventFilter(target, event)
+
+    def _apply_plot_palette(self):
+        palette = self.ui.analysis_page.palette()
+        for plot in self.plots.values():
+            plot.setBackground(palette.color(self.ui.analysis_page.backgroundRole()))
+            for axis in ("left", "bottom"):
+                plot.getAxis(axis).setTextPen(palette.color(self.ui.analysis_page.foregroundRole()))
+
     def setup_recs_table(self):
         table = self.ui.recommendations_table
         table.verticalHeader().setVisible(False)
@@ -218,14 +243,26 @@ class AnalysisPage(QObject):
 
     def refresh(self):
         self.series_generation += 1
-        self.current_series = None
-        self.current_context = None
+        context = (self.ui.analysis_range_combo.currentText(), self.ui.analysis_metric_combo.currentText(),
+                   self.monitoring_service.get_temperature_unit())
+        if (self.current_series is not None and self.current_context is not None and not self.series_loading
+                and context[0] == self.current_context[0] and context[2] == self.current_context[2]
+                and context[1] != self.current_context[1]):
+            # Every snapshot already contains all metrics. Focus is a local
+            # presentation change and does not require another database read.
+            keys = self.analysis_service.metric_list(self.analysis_service.metric_key(context[1]))
+            statistics = self.current_series.get("statistics", {})
+            enough = statistics.get("sample_count", 0) >= 100 and any(statistics.get("metrics", {}).get(key, {}).get("count", 0) >= 100 for key in keys)
+            self.current_series = {**self.current_series, "keys": keys, "enough_data": enough}
+            self.current_context = context
+            self._display_series()
+            return
+        self.series_loading = True
         self.analysis_has_enough_data = False
         self.ui.run_ai_analysis_button.setEnabled(False)
         self.ui.export_report_button.setEnabled(False)
-        self.overview.coverage.setText("Updating analysis...")
-        self.set_plot_visible(False, "Updating history...")
-        self.overview.clear_findings()
+        self.overview.status.setText("Updating readings… Previous readings stay visible until the refresh finishes." if self.current_series else
+                                     "Loading monitoring history…")
         self.refresh_timer.start(150)
 
     def _start_series_load(self):
@@ -241,23 +278,46 @@ class AnalysisPage(QObject):
     def _on_series_failed(self, generation, error):
         if generation != self.series_generation:
             return
-        self.overview.coverage.setText(f"Analysis could not be loaded: {error}")
-        self.set_plot_visible(False, "History is unavailable. Check monitoring status and try Refresh.")
+        self.series_loading = False
+        retained = f" Still showing {self.current_context[0]} / {self.current_context[1]} from the last successful refresh." if self.current_series else ""
+        self.overview.status.setText(f"Could not refresh readings. Try Refresh again.{retained}")
+        self.overview.status.setToolTip(error)
+        if self.current_series is None:
+            self.set_plot_visible(False, "History is unavailable. Check monitoring status and try Refresh.")
 
     def _on_series_loaded(self, generation, series):
         if generation != self.series_generation:
             return
         self.current_series = series
         self.current_context = self.requested_context
+        self.series_loading = False
         self.last_series_refresh = datetime.now()
+        self._display_series()
+
+    def _display_series(self):
+        series = self.current_series
+        scrollbar = self.ui.analysis_scroll.verticalScrollBar()
+        position = scrollbar.value()
+        contents = self.ui.analysis_scroll_contents
+        contents.setUpdatesEnabled(False)
+        try:
+            self._update_series_widgets(series)
+            contents.layout().activate()
+            scrollbar.setValue(position)
+        finally:
+            contents.setUpdatesEnabled(True)
+
+    def _update_series_widgets(self, series):
         range_text, _metric_text, _unit = self.current_context
         self.analysis_has_enough_data = self.series_has_enough_data(series)
         self.render(series, range_text)
         self.set_summary(series)
         self.set_bottlenecks(series)
         self.set_recommendations(series)
-        self.overview.update_findings(series, self.analysis_service.findings(series))
-        self.overview.update_measurements(self.analysis_service.measurement_rows(series))
+        self.overview.update_overview(self.analysis_service, series, self.current_context)
+        updated = series.get("generated_at")
+        self.overview.status.setText(f"Readings updated {updated:%d %b %H:%M}. Focus highlights the selected measurements." if updated else "Readings are ready.")
+        self.overview.status.setToolTip("")
         self.ui.ai_analysis_range_value.setText(range_text)
         if not self.ai_in_progress:
             self.load_ai_for_range(range_text)
@@ -278,9 +338,17 @@ class AnalysisPage(QObject):
 
     def on_data_cleared(self):
         self.clear_ai_cache()
+        self.current_series = None
+        self.current_context = None
+        self.clear_plot_curves()
+        self.overview.clear_findings()
+        self.overview.update_overview(self.analysis_service, {}, (self.ui.analysis_range_combo.currentText(),
+                                      self.ui.analysis_metric_combo.currentText(), self.monitoring_service.get_temperature_unit()))
         self.refresh()
 
     def shutdown(self):
+        self.shutting_down = True
+        self.theme_timer.stop()
         self.series_generation += 1
         self.refresh_timer.stop()
         self.series_pool.clear()
@@ -292,6 +360,9 @@ class AnalysisPage(QObject):
 
     def action_series(self, range_text, metric_text):
         if getattr(self, "use_async_series", False):
+            if (getattr(self, "series_loading", False) or self.current_context !=
+                    (range_text, metric_text, self.monitoring_service.get_temperature_unit())):
+                return {"points": [], "enough_data": False}
             return self.current_series or {"points": [], "enough_data": False}
         return self.analysis_service.load_series(range_text, metric_text)
 
@@ -431,8 +502,8 @@ class AnalysisPage(QObject):
         self.pending_ai_cache_epoch = getattr(self, "ai_cache_epoch", 0)
         self.ui.run_ai_analysis_button.setEnabled(False)
         self.ui.run_ai_analysis_button.setText("Running...")
-        self.set_ai_sections("Generating AI analysis...", [], [])
-        self.ui.ai_analysis_outputs.setCurrentIndex(0)
+        if not getattr(self, "last_ai_analysis_text", ""):
+            self.set_ai_sections("Generating AI analysis...", [], [])
         self.set_ai_status("Running")
 
         if not self.use_async_ai:
@@ -536,15 +607,19 @@ class AnalysisPage(QObject):
         self.hover_points = points
         enough_data = bool(points)
         self.set_plot_visible(enough_data, "No history available for this period. Enable monitoring to begin collecting observations.")
-        self.clear_plot_curves()
         if not points:
+            self.clear_plot_curves()
             return
+        if self.chart_range_key != series.get("range_key"):
+            self.chart_user_ranges.clear()
+            self.chart_range_key = series.get("range_key")
         timestamps = [point["ts"].timestamp() for point in points]
         gap_seconds = {"1h": 90, "24h": 1350}.get(series.get("range_key"), 86400 * 1.5)
         if series.get("range_key") in ("6m", "1y"):
             gap_seconds = 86400 * 40
         for key, curve in self.series_curves.items():
             if key not in self.active_analysis_keys:
+                curve.setVisible(False)
                 continue
             xs, ys = [], []
             for idx, point in enumerate(points):
@@ -564,16 +639,14 @@ class AnalysisPage(QObject):
                         ys[index] = previous
             curve.setData(xs, ys, connect="finite")
             curve.setVisible(self.analysis_checkbox_map[key].isChecked())
-        for category, plot in self.plots.items():
+        for index, (category, plot) in enumerate(self.plots.items()):
             visible = any(self.curve_plots[key] is plot and key in self.active_analysis_keys for key in self.series_curves)
-            plot.setVisible(visible)
-            palette = self.ui.analysis_page.palette()
-            plot.setBackground(palette.color(self.ui.analysis_page.backgroundRole()))
-            for axis in ("left", "bottom"):
-                plot.getAxis(axis).setTextPen(palette.color(self.ui.analysis_page.foregroundRole()))
+            self.chart_tabs.setTabEnabled(index, visible)
             span = max(3600, timestamps[-1] - timestamps[0])
-            plot.setXRange(timestamps[0] - span * 0.02, timestamps[-1] + span * 0.02, padding=0)
+            if category not in self.chart_user_ranges:
+                plot.setXRange(timestamps[0] - span * 0.02, timestamps[-1] + span * 0.02, padding=0)
         self.plots["thermals"].setLabel("left", f"Temperature ({self.monitoring_service.get_temp_unit_label()})")
+        self._apply_plot_palette()
 
     def handle_plot_hover(self, scene_pos, plot=None):
         from bisect import bisect_left
@@ -643,10 +716,10 @@ class AnalysisPage(QObject):
             curve.setVisible(False)
 
     def set_plot_visible(self, visible, message=""):
-        self.ui.analysis_chart_placeholder.setText(message)
-        self.ui.analysis_chart_placeholder.setVisible(not visible)
-        for plot in self.plots.values():
-            plot.setVisible(visible)
+        self.ui.analysis_chart_placeholder.setText("" if visible else message)
+        # A reserved status line and chart tabs keep the same geometry for
+        # loading, empty history, filter changes, and completed refreshes.
+        self.ui.analysis_chart_placeholder.setVisible(True)
 
     def smooth_series(self, ys, alpha=0.35):
         # smoothing is visual only raw values are still used for analysis
@@ -669,9 +742,6 @@ class AnalysisPage(QObject):
                 label.clear()
                 label.setVisible(False)
             return
-
-        for label in labels:
-            label.setVisible(True)
 
         summary = self.analysis_service.summary_labels(series)
         self.ui.analysis_graph_summary_cpu.setText(summary["cpu"])
@@ -703,19 +773,17 @@ class AnalysisPage(QObject):
         self.ui.ai_analysis_status_value.setText(status_text)
 
     def set_ai_sections(self, summary_text, issues, recommendations):
-        self.ui.ai_summary_output.setPlainText(summary_text or "No summary returned.")
-
-        if issues:
-            issues_text = "\n".join(f"- {item}" for item in issues)
-        else:
-            issues_text = "No issues found."
-        self.ui.ai_issues_output.setPlainText(issues_text)
-
-        if recommendations:
-            recs_text = "\n".join(f"- {item}" for item in recommendations)
-        else:
-            recs_text = "No recommendations found."
-        self.ui.ai_recommendations_output.setPlainText(recs_text)
+        values = ((self.ui.ai_summary_output, summary_text or "No summary returned."),
+                  (self.ui.ai_issues_output, "\n".join(f"- {item}" for item in issues) if issues else "No issues found."),
+                  (self.ui.ai_recommendations_output, "\n".join(f"- {item}" for item in recommendations) if recommendations else "No recommendations found."))
+        for widget, text in values:
+            if callable(getattr(widget, "toPlainText", None)) and widget.toPlainText() == text:
+                continue
+            scrollbar = widget.verticalScrollBar() if callable(getattr(widget, "verticalScrollBar", None)) else None
+            position = scrollbar.value() if scrollbar else 0
+            widget.setPlainText(text)
+            if scrollbar:
+                scrollbar.setValue(position)
 
     def run_ai_analysis(self):
         range_text = self.ui.analysis_range_combo.currentText()
@@ -805,6 +873,9 @@ class AnalysisPage(QObject):
                 summary_disk=summary["disk"],
                 ai_included=ai_included,
                 measurements=self.analysis_service.measurement_rows(series) if hasattr(self.analysis_service, "measurement_rows") else None,
+                weekly_comparison={"summary": self.analysis_service.weekly_summary(series),
+                    "rows": [(row["label"], row["current_text"], row["previous_text"], row["change_text"]) for row in self.analysis_service.weekly_rows(series)]}
+                    if series.get("weekly_comparison") else None,
             )
         except Exception as exc:
             QMessageBox.warning(

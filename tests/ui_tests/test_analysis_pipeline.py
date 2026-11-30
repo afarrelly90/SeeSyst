@@ -158,3 +158,103 @@ def test_periodic_analysis_refresh_is_deferred_while_minimized(analysis_page):
     generation = page.series_generation
     units.stats_updated.emit({"cpu": 25})
     assert page.series_generation == generation
+
+
+def test_focus_changes_reuse_widgets_and_keep_scroll_position_without_reading_database(analysis_page, qtbot, monkeypatch):
+    from app.services.analysis_service import AnalysisService
+    from PySide6.QtWidgets import QApplication
+    page, _store, _units, window = analysis_page
+    window.resize(1200, 800)
+    QApplication.processEvents()
+    scrollbar = page.ui.analysis_scroll.verticalScrollBar()
+    scrollbar.setValue(min(350, scrollbar.maximum()))
+    position = scrollbar.value()
+    cards = dict(page.overview.cards)
+    item = page.overview.weekly_table.item(0, 1)
+    chart_height = page.ui.analysis_chart_container.height()
+    calls = []
+    monkeypatch.setattr(AnalysisService, "load_series", lambda *_args: calls.append(True))
+    for focus in ("Storage", "Thermals", "Usage", "All Metrics"):
+        page.ui.analysis_metric_combo.setCurrentText(focus)
+        QApplication.processEvents()
+        assert page.current_context[1] == focus
+        assert scrollbar.value() == position
+        assert page.ui.analysis_chart_container.height() == chart_height
+        assert page.overview.cards == cards
+        assert page.overview.weekly_table.item(0, 1) is item
+    qtbot.wait(200)
+    assert calls == []
+
+
+def test_background_refresh_keeps_existing_readings_selection_chart_view_and_scroll(analysis_page, qtbot):
+    from PySide6.QtWidgets import QApplication
+    page, _store, _units, _window = analysis_page
+    item = page.overview.findings_list.item(page.overview.findings_list.count() - 1)
+    page.overview.findings_list.setCurrentItem(item)
+    page.overview.details_button.setChecked(True)
+    page.chart_tabs.setCurrentIndex(1)
+    chart = page.plots["thermals"]
+    chart.setXRange(100, 200, padding=0)
+    chart.getViewBox().sigRangeChangedManually.emit([True, False])
+    QApplication.processEvents()
+    scrollbar = page.ui.analysis_scroll.verticalScrollBar()
+    scrollbar.setValue(min(450, scrollbar.maximum()))
+    position = scrollbar.value()
+    series = page.current_series
+    page.refresh()
+    assert page.current_series is series
+    assert page.series_loading
+    assert page.overview.findings_list.currentItem() is item
+    assert scrollbar.value() == position
+    assert not page.ui.export_report_button.isEnabled()
+    qtbot.waitUntil(lambda: not page.series_loading, timeout=5000)
+    assert page.overview.findings_list.currentItem() is item
+    assert page.overview.details_button.isChecked()
+    assert page.chart_tabs.currentIndex() == 1
+    assert chart.viewRange()[0] == pytest.approx([100, 200])
+    assert scrollbar.value() == position
+
+
+def test_failed_refresh_retains_readings_instead_of_collapsing_the_page(analysis_page):
+    page, _store, _units, _window = analysis_page
+    series = page.current_series
+    value = page.overview.cards["ram_usage"].value.text()
+    page.refresh()
+    page.refresh_timer.stop()
+    page._on_series_failed(page.series_generation, "Database unavailable")
+    assert page.current_series is series
+    assert page.overview.cards["ram_usage"].value.text() == value
+    assert "Still showing" in page.overview.status.text()
+    assert page.overview.status.toolTip() == "Database unavailable"
+
+
+def test_refreshing_cached_ai_preserves_the_selected_tab_and_text_selection(analysis_page, qtbot):
+    from PySide6.QtGui import QTextCursor
+    page, _store, _units, _window = analysis_page
+    context = page.current_context
+    text = "SUMMARY: " + "A measured observation.\n" * 80
+    page.save_ai_cache({page.cache_slot(context[0]): {"analysis": text, "data_revision": page.current_series["data_revision"]}})
+    page.load_ai_for_range(context[0])
+    page.ui.ai_analysis_outputs.setCurrentIndex(2)
+    cursor = page.ui.ai_summary_output.textCursor()
+    cursor.setPosition(0)
+    cursor.setPosition(10, QTextCursor.MoveMode.KeepAnchor)
+    page.ui.ai_summary_output.setTextCursor(cursor)
+    selection = page.ui.ai_summary_output.textCursor().selectedText()
+    page.refresh()
+    qtbot.waitUntil(lambda: not page.series_loading, timeout=5000)
+    assert page.ui.ai_analysis_outputs.currentIndex() == 2
+    assert page.ui.ai_summary_output.textCursor().selectedText() == selection
+
+
+def test_chart_palette_changes_with_the_theme_without_refreshing_data(analysis_page, qtbot):
+    from PySide6.QtWidgets import QApplication
+    from app.services.settings_service import apply_theme
+    page, _store, _units, _window = analysis_page
+    generation = page.series_generation
+    for theme in ("dark", "light"):
+        apply_theme(QApplication.instance(), theme, is_production=False)
+        qtbot.waitUntil(lambda: all(plot.backgroundBrush().color() == page.ui.analysis_page.palette().color(page.ui.analysis_page.backgroundRole())
+                                   for plot in page.plots.values()), timeout=3000)
+    assert page.series_generation == generation
+    QApplication.instance().setStyleSheet("")

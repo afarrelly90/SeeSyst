@@ -565,3 +565,12 @@ QFrame#analysis_finding[severity="warning"] { border-left-color: #db922f; }
 QFrame#analysis_finding[severity="critical"] { border-left-color: #d94848; }
 QFrame#analysis_finding QLabel { background: transparent; }
 QFrame#analysis_finding QPushButton { text-align: left; padding: 7px; font-weight: bold; }
+
+QFrame#analysis_metric_card { background: @bg; border: 1px solid @border; border-left: 3px solid @border; border-radius: 7px; }
+QFrame#analysis_metric_card[focused="true"] { border-left-color: @primary; }
+QFrame#analysis_metric_card[severity="warning"] { border-left-color: #db922f; }
+QFrame#analysis_metric_card QLabel { background: transparent; border: none; padding: 0; }
+QFrame#analysis_metric_card[focused="false"] QLabel { color: @mutedtext; }
+QFrame#analysis_overview QListWidget { background: @bg; border: 1px solid @border; border-radius: 5px; }
+QFrame#analysis_overview QListWidget::item { padding-left: 8px; }
+QFrame#analysis_overview QTextBrowser { background: @bg; border: 1px solid @border; border-radius: 5px; padding: 8px; }

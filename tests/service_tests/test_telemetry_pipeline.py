@@ -147,3 +147,19 @@ def test_short_ranges_use_minute_detail_instead_of_one_hourly_point(store):
     series = AnalysisService(DisplayUnits("C")).load_series("This hour", "Thermals")
     assert len(series["points"]) == 3
     assert series["statistics"]["metrics"]["cpu_temp"]["max"] == 47
+
+
+def test_weekly_comparison_uses_retained_rollups_after_last_weeks_raw_data_is_trimmed(store):
+    now = datetime.now().replace(minute=0, second=0, microsecond=0)
+    for day, memory in ((9, 40), (2, 60)):
+        for index in range(120):
+            store.save({"timestamp": now - timedelta(days=day) + timedelta(seconds=index * 3), "ram": memory})
+    store.maintain()
+    assert store.connection.execute("SELECT COUNT(*) FROM stats").fetchone()[0] == 120
+    service = AnalysisService(DisplayUnits("C"))
+    weekly = service.load_weekly_comparison(now)
+    memory = next(row for row in service.weekly_rows({"weekly_comparison": weekly}) if row["key"] == "ram_usage")
+    assert memory["current"] == 60
+    assert memory["previous"] == 40
+    assert memory["delta"] == 20
+    assert "+20.0 points" in memory["change_text"]

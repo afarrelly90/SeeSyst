@@ -16,6 +16,8 @@ from app.services.telemetry_statistics import METRICS, SAMPLE_SECONDS, merge_sum
 
 class AnalysisService:
     analysis_keys = ("cpu_usage", "gpu_usage", "ram_usage", "disk_usage", "cpu_temp", "gpu_temp")
+    metric_labels = {"cpu_usage": "CPU load", "gpu_usage": "GPU load", "ram_usage": "Memory used",
+                     "disk_usage": "Storage used", "cpu_temp": "CPU temperature", "gpu_temp": "GPU temperature"}
 
     CPU_TEMP_HIGH_C = METRICS["cpu_temp"][2]
     GPU_TEMP_HIGH_C = METRICS["gpu_temp"][2]
@@ -93,12 +95,107 @@ class AnalysisService:
                       coverage=observed / span, generated_at=now,
                       period_start=start, period_end=end,
                       data_revision=f"{statistics.get('last_ts', 0)}:{statistics['sample_count']}")
-        previous = read_analysis_buckets(start - (end - start), start) if summaries else []
-        result["previous_statistics"] = merge_summaries(row["summary"] for row in previous)
         result["enough_data"] = statistics["sample_count"] >= 100 and any(
             statistics["metrics"].get(key, {}).get("count", 0) >= 100 for key in result["keys"])
         result["legacy_days"] = sum(bool(point.get("legacy_average_only")) for point in points)
+        result["weekly_comparison"] = self.load_weekly_comparison(now)
+        weekly = result["weekly_comparison"]
+        result["data_revision"] += f":week:{int(weekly['period_end'].timestamp())}:{weekly['statistics'].get('last_ts', 0)}:{weekly['statistics']['sample_count']}:{weekly['previous_statistics'].get('last_ts', 0)}:{weekly['previous_statistics']['sample_count']}"
         return result
+
+    def load_weekly_comparison(self, now):
+        # Compare two non-overlapping seven-day windows of complete hourly
+        # buckets. Never compare a partial current hour with a complete one.
+        end = now.replace(minute=0, second=0, microsecond=0)
+        start, previous_start = end - timedelta(days=7), end - timedelta(days=14)
+        buckets = read_analysis_buckets(previous_start, end)
+        recent = merge_summaries(row["summary"] for row in buckets if start <= row["ts"] < end)
+        previous = merge_summaries(row["summary"] for row in buckets if previous_start <= row["ts"] < start)
+        span = max(1, end.timestamp() - start.timestamp())
+        previous_span = max(1, start.timestamp() - previous_start.timestamp())
+        observed = min(span, recent["sample_count"] * SAMPLE_SECONDS)
+        previous_observed = min(previous_span, previous["sample_count"] * SAMPLE_SECONDS)
+        return dict(period_start=start, period_end=end, previous_start=previous_start,
+                    statistics=recent, previous_statistics=previous,
+                    observed_seconds=observed, previous_observed_seconds=previous_observed,
+                    coverage=observed / span, previous_coverage=previous_observed / previous_span)
+
+    def format_metric(self, key, value):
+        if value is None:
+            return "No readings"
+        if key.endswith("_temp"):
+            return self.temp_text(self.monitoring_service.convert_temperature(value))
+        return f"{value:.1f}%"
+
+    def overview_metrics(self, series):
+        metrics = series.get("statistics", {}).get("metrics", {})
+        result = []
+        for key in self.analysis_keys:
+            item = metrics.get(key, {})
+            count = item.get("count", 0)
+            fraction = item.get("high_count", 0) / count if count else 0
+            status, severity = "No readings", "info"
+            if count:
+                if count < 100:
+                    status = "Building a picture"
+                elif fraction >= .05:
+                    status = "Often busy" if key in ("cpu_usage", "gpu_usage") else "Often high"
+                    severity = "info" if key in ("cpu_usage", "gpu_usage") else "warning"
+                elif item.get("high_count"):
+                    status = "Brief high readings"
+                else:
+                    status = "Below the alert level"
+            result.append(dict(key=key, label=self.metric_labels[key],
+                               value=self.format_metric(key, item["sum"] / count if count else None),
+                               detail=f"Peak {self.format_metric(key, item['max'])}" if count else "Sensor unavailable or no history",
+                               status=status, severity=severity))
+        return result
+
+    def weekly_rows(self, series):
+        weekly = series.get("weekly_comparison", {})
+        current = weekly.get("statistics", {}).get("metrics", {})
+        previous = weekly.get("previous_statistics", {}).get("metrics", {})
+        rows = []
+        for key in self.analysis_keys:
+            recent, baseline = current.get(key, {}), previous.get(key, {})
+            count, baseline_count = recent.get("count", 0), baseline.get("count", 0)
+            average = recent["sum"] / count if count else None
+            old_average = baseline["sum"] / baseline_count if baseline_count else None
+            delta = None
+            if not count:
+                change = "No recent readings"
+            elif not baseline_count:
+                change = "No earlier readings"
+            elif min(count, baseline_count) < 100:
+                change = "More readings needed"
+            else:
+                delta = average - old_average
+                shown_delta = delta * 9 / 5 if key.endswith("_temp") and self.monitoring_service.get_temperature_unit() == "F" else delta
+                unit = self.monitoring_service.get_temp_unit_label() if key.endswith("_temp") else "points"
+                if abs(delta) < 1:
+                    direction = "about the same"
+                elif key.endswith("_temp"):
+                    direction = "warmer" if delta > 0 else "cooler"
+                elif key in ("cpu_usage", "gpu_usage"):
+                    direction = "busier" if delta > 0 else "less busy"
+                else:
+                    direction = "more used" if delta > 0 else "less used"
+                change = f"{shown_delta:+.1f} {unit} · {direction}"
+            rows.append(dict(key=key, label=self.metric_labels[key], current=average, previous=old_average, delta=delta,
+                             current_count=count, previous_count=baseline_count,
+                             current_text=self.format_metric(key, average), previous_text=self.format_metric(key, old_average),
+                             change_text=change))
+        return rows
+
+    def weekly_summary(self, series):
+        weekly = series.get("weekly_comparison", {})
+        if not weekly:
+            return "Collecting weekly history. Two weeks of monitoring will give a fuller comparison."
+        current, previous = weekly.get("observed_seconds", 0) / 3600, weekly.get("previous_observed_seconds", 0) / 3600
+        end, start, previous_start = weekly["period_end"], weekly["period_start"], weekly["previous_start"]
+        quality = "Limited monitoring — compare cautiously." if min(weekly.get("coverage", 0), weekly.get("previous_coverage", 0)) < .1 else "Workloads and monitoring times may differ."
+        return (f"{start:%d %b}–{end:%d %b %H:%M}: {current:.1f} hours monitored · "
+                f"{previous_start:%d %b}–{start:%d %b %H:%M}: {previous:.1f} hours monitored. {quality}")
 
     def min_points(self, range_key):
         required = {
@@ -113,7 +210,6 @@ class AnalysisService:
         """Explain measured signals without claiming unobserved causes."""
         statistics = series.get("statistics", {})
         metrics = statistics.get("metrics", {})
-        previous = series.get("previous_statistics", {}).get("metrics", {})
         focus = set(series.get("keys", self.analysis_keys))
         findings = []
         confidence = "Good observed coverage" if series.get("coverage", 0) >= 0.25 else "Limited coverage"
@@ -148,12 +244,12 @@ class AnalysisService:
             threshold_text = self.temp_text(self.monitoring_service.convert_temperature(warning)) if temp else f"{warning}%"
             peak_text = self.temp_text(self.monitoring_service.convert_temperature(item["max"])) if temp else f"{item['max']:.1f}%"
             title, action = {
-                "cpu_temp": ("CPU temperature excursions", "Inspect airflow and fan behaviour if this recurs; temperature alone does not confirm throttling."),
-                "gpu_temp": ("GPU temperature excursions", "Check GPU cooling under the affected workload; confirm clocks or throttling indicators before diagnosing throttling."),
-                "ram_usage": ("Memory pressure signal", "Inspect memory-heavy applications and available memory; high allocation alone does not establish paging."),
-                "disk_usage": ("Storage capacity pressure", "Review large files or run a selective cleanup; capacity is separate from disk I/O performance."),
-                "cpu_usage": ("CPU frequently busy", "Compare with the workload and inspect active processes; high utilisation can be expected."),
-                "gpu_usage": ("GPU frequently busy", "Compare with the workload and VRAM use; high GPU utilisation can be expected."),
+                "cpu_temp": ("CPU temperature excursions", "If this happens often, check airflow and fan speeds. Hot readings alone do not confirm a performance slowdown."),
+                "gpu_temp": ("GPU temperature excursions", "Check GPU cooling during demanding tasks. Temperature alone does not confirm a performance slowdown."),
+                "ram_usage": ("Memory pressure signal", "If the computer feels slow, check memory-heavy apps and available memory in Task Manager. Close unused apps before adding more work."),
+                "disk_usage": ("Storage capacity pressure", "Review large files or use Cleanup to choose what to remove. This measures space used, not disk speed."),
+                "cpu_usage": ("CPU frequently busy", "Check Task Manager during slowdowns to see which apps use the CPU. High usage can be expected during demanding tasks."),
+                "gpu_usage": ("GPU frequently busy", "Compare with what you were doing. Games and other demanding graphics tasks can use most of the GPU without indicating a fault."),
             }[key]
             severity = "warning" if fraction >= 0.05 else "info"
             if key not in ("cpu_usage", "gpu_usage") and fraction >= 0.1 and item["max"] >= critical:
@@ -184,21 +280,13 @@ class AnalysisService:
                 add("Free storage", f"Last observed free space: {free['last'] / 1024**3:.1f} GiB.",
                     "Use the cleanup page to inspect reclaimable files.", "info")
 
-        for key in sorted(focus):
-            item, baseline = metrics.get(key, {}), previous.get(key, {})
-            if item.get("count", 0) < 100 or baseline.get("count", 0) < 100:
-                continue
-            delta = item["sum"] / item["count"] - baseline["sum"] / baseline["count"]
-            if abs(delta) < (5 if key.endswith("_temp") else 10):
-                continue
-            change = delta * 9 / 5 if key.endswith("_temp") and self.monitoring_service.get_temperature_unit() == "F" else delta
-            unit = self.monitoring_service.get_temp_unit_label() if key.endswith("_temp") else "percentage points"
-            add(f"{key.replace('_', ' ').title()} changed", f"Observed average changed {change:+.1f} {unit} versus the preceding equal-length period.",
-                "Compare workloads and observation coverage before attributing a cause.", "info")
-
         if not any(f["severity"] in ("warning", "critical") for f in findings):
-            add("No sustained concern established", "No frequent threshold exceedance was found in the available readings.",
-                "Continue monitoring; unavailable sensors and unobserved time cannot be assessed.", "info")
+            if any(metrics.get(key, {}).get("count", 0) >= 100 for key in focus):
+                add("No sustained concern established", "No frequent threshold exceedance was found in the available readings.",
+                    "Continue monitoring; unavailable sensors and unobserved time cannot be assessed.", "info")
+            else:
+                add("More readings needed", "There are too few readings for the selected measurements to establish a pattern.",
+                    "Keep monitoring during typical use and check back after several minutes.", "info", "Insufficient data")
         priority = {"critical": 0, "warning": 1, "info": 2}
         return sorted(findings, key=lambda f: priority[f["severity"]])
 
@@ -208,14 +296,14 @@ class AnalysisService:
         for key in series.get("keys", self.analysis_keys):
             item = metrics.get(key, {})
             if not item.get("count"):
-                rows.append((key.replace("_", " ").title(), "Unavailable", "—", "—", "0"))
+                rows.append((self.metric_labels[key], "Unavailable", "—", "—", "0"))
                 continue
             def formatted(value):
                 if value is None:
                     return "—"
                 return self.temp_text(self.monitoring_service.convert_temperature(value)) if key.endswith("_temp") else f"{value:.1f}%"
             p95 = percentile(item)
-            rows.append((key.replace("_", " ").title(), formatted(item["sum"] / item["count"]),
+            rows.append((self.metric_labels[key], formatted(item["sum"] / item["count"]),
                          "≈ " + formatted(p95) if p95 is not None else "Unavailable",
                          formatted(item["max"]), f"{item['count']:,}"))
         return rows
@@ -674,7 +762,19 @@ class AnalysisService:
             },
             "trend_alerts": self.analysis_rules(series),
             "recommendation_rows": recommendations,
+            "weekly_comparison": self.weekly_payload(series),
         }
+
+    def weekly_payload(self, series):
+        weekly = series.get("weekly_comparison", {})
+        if not weekly:
+            return {}
+        return {"period_start": weekly["period_start"].isoformat(), "period_end": weekly["period_end"].isoformat(),
+                "previous_start": weekly["previous_start"].isoformat(),
+                "coverage": weekly["coverage"], "previous_coverage": weekly["previous_coverage"],
+                "note": "Observed averages for two consecutive seven-day windows. Deltas use Celsius or percentage points; missing/insufficient observations have no delta. Workloads may differ.",
+                "metrics": [{key: row[key] for key in ("key", "current", "previous", "delta", "current_count", "previous_count")}
+                            for row in self.weekly_rows(series)]}
 
     def ai_export_text(self, ai_text):
         if isinstance(ai_text, str):
@@ -693,6 +793,7 @@ class AnalysisService:
         summary_ram,
         summary_disk,
         measurements=None,
+        weekly_comparison=None,
     ):
         trend_items = "".join(f"<li>{escape(item)}</li>" for item in trend_alerts)
         recommendation_rows = "".join(
@@ -715,6 +816,12 @@ class AnalysisService:
                 "</section>"
             )
 
+        weekly_html = ""
+        if weekly_comparison:
+            values = "".join("<tr>" + "".join(f"<td>{escape(str(value))}</td>" for value in row) + "</tr>" for row in weekly_comparison["rows"])
+            weekly_html = ("<section><h2>What changed since last week?</h2><p>Observed averages for the last seven completed days compared with the seven days before. "
+                           "Usage changes are percentage points; temperature changes are degrees. Workloads and monitoring times may differ.</p>"
+                           f"<p>{escape(weekly_comparison['summary'])}</p><table><tr><th>Reading</th><th>Last 7 days</th><th>Week before</th><th>Change</th></tr>" + values + "</table></section>")
         return f"""
         <html>
         <head>
@@ -768,6 +875,7 @@ class AnalysisService:
             </section>
 
             {measurements_html}
+            {weekly_html}
             {ai_section}
         </body>
         </html>
@@ -800,6 +908,7 @@ class AnalysisService:
         summary_disk,
         ai_included,
         measurements=None,
+        weekly_comparison=None,
     ):
         html = self.build_report_html(
             generated_at=generated_at,
@@ -812,6 +921,7 @@ class AnalysisService:
             summary_ram=summary_ram,
             summary_disk=summary_disk,
             measurements=measurements,
+            weekly_comparison=weekly_comparison,
         )
         self.write_pdf_report(path, html)
 

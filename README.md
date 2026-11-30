@@ -1,6 +1,6 @@
 # SeeSyst
 
-Current version: **1.0.2**
+Current version: **1.0.3**
 
 SeeSyst is a desktop system monitoring and optimisation application for Windows, built with Python and PySide6 (PyQt).
 
@@ -52,8 +52,11 @@ It combines:
 - Analysis ranges: this hour, last 24 hours, 7 days, 30 days, 6 months, and 1 year.
 - Separate utilisation, temperature, and storage charts with real timestamps, missing-data gaps, and optional visual smoothing.
 - Findings show supporting evidence, observation coverage, confidence, and practical next steps.
+- At-a-glance cards show average load, memory/storage use, temperatures, and observed peaks in plain language. Detailed percentiles remain available under **Show detailed readings**.
+- **What changed since last week?** compares two consecutive seven-day windows ending at the last complete hour. Changes show degrees or percentage points, with missing readings and limited monitoring clearly identified. The weekly comparison stays independent of the chart range.
+- Readings update in place: focus changes reuse the loaded data; background refreshes retain the displayed results until new data is ready. Scroll position, selected findings, expanded details, chart views, and AI tabs are preserved. Usage, temperature, and storage charts use fixed-size tabs.
 - Statistics include sample-weighted averages, actual observed peaks, approximate 95th percentiles, and threshold-exceedance frequency.
-- Comparisons with the preceding period, storage growth, available memory, and VRAM pressure where measurements are available.
+- Weekly comparisons, storage growth, available memory, and VRAM pressure where measurements are available. Weekly comparisons are also included in exported reports and optional AI summaries.
 - Optional AI-assisted analysis using your own provider and API key; no AWS relay is required.
 - Exportable analysis reports.
 
@@ -105,7 +108,7 @@ Source checkouts can check release information but cannot replace the Python int
 
 ### Publishing an update
 
-1. Set `__version__` in `app/version.py` to a new stable `X.Y.Z` version, for example `1.0.2`. Update the README's displayed version to match.
+1. Set `__version__` in `app/version.py` to a new stable `X.Y.Z` version, for example `1.0.4`. Update the README's displayed version to match.
 2. Commit and push the reviewed changes to **main**, or merge a pull request containing the version bump into **main**.
 3. The `Publish Windows release` workflow reads `__version__`, runs tests, builds `SeeSyst-windows-x64.exe`, and generates its `.sha256` file. It automatically creates the matching `vX.Y.Z` tag at the tested commit and publishes the Release after both assets have uploaded.
 
@@ -119,9 +122,9 @@ GitHub Actions must be enabled and the release job must be allowed to write repo
 
 After both stable Releases and their Windows assets have been published:
 
-1. Download `SeeSyst-windows-x64.exe` from an older published Release that includes the updater, for example **v1.0.1**, and run it.
+1. Download `SeeSyst-windows-x64.exe` from an older published Release that includes the updater, for example **v1.0.2**, and run it.
 2. Open **Settings > Application updates** and confirm the installed version matches that older Release.
-3. Select **Check now**. The app should offer the newer published stable version, for example **1.0.2** once that Release is published. A README edit or source commit by itself does not trigger an update.
+3. Select **Check now**. The app should offer the newer published stable version, for example **1.0.3** once that Release is published. A README edit or source commit by itself does not trigger an update.
 4. Select **Download update**, wait for verification, then select **Install & restart**.
 5. After restarting, confirm the installed version matches the version offered. Checking again should report no newer stable release, provided another Release has not been published meanwhile.
 

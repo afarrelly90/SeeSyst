@@ -524,18 +524,14 @@ def test_run_ai_analysis_failure_sets_failed_status(monkeypatch):
     assert "failed" in page.ui.ai_summary_output.text.lower()
 
 
-def test_setup_plot_disables_analysis_autodownsampling(monkeypatch):
+def test_setup_plot_disables_analysis_autodownsampling(qtbot):
+    from PySide6.QtWidgets import QMainWindow
+    from ui.form_ui import Ui_MainWindow
     page = AnalysisPage.__new__(AnalysisPage)
-    page.ui = type("Ui", (), {})()
-    page.ui.analysis_page = DummyPaletteWidget()
-    page.ui.analysis_chart_placeholder = type("Placeholder", (), {"hide": lambda self: None})()
-    page.ui.analysis_chart_container_layout = DummyLayout()
-    page.ui.show_cpu_analysis = DummyCheckbox()
-    page.ui.show_gpu_analysis = DummyCheckbox()
-    page.ui.show_ram_analysis = DummyCheckbox()
-    page.ui.show_disk_analysis = DummyCheckbox()
-    page.ui.show_cpu_temp_analysis = DummyCheckbox()
-    page.ui.show_gpu_temp_analysis = DummyCheckbox()
+    window = QMainWindow()
+    qtbot.addWidget(window)
+    page.ui = Ui_MainWindow()
+    page.ui.setupUi(window)
     page.colors = {
         "cpu_usage": "#2579c2",
         "gpu_usage": "#d35cff",
@@ -548,13 +544,10 @@ def test_setup_plot_disables_analysis_autodownsampling(monkeypatch):
     page.active_analysis_keys = set()
     page.handle_plot_hover = lambda *_args, **_kwargs: None
 
-    dummy_plot = DummyPlotWidget()
-    monkeypatch.setattr(analysis_mod.pg, "PlotWidget", lambda *args, **kwargs: dummy_plot)
-
     page.setup_plot()
 
-    assert dummy_plot.downsampling == {"auto": False, "mode": "peak"}
-    assert all(curve.downsampling == {"auto": False} for curve, _args, _kwargs in dummy_plot.curves)
+    assert all(plot.getPlotItem().downsampleMode()[1] is False for plot in page.plots.values())
+    assert all(curve.opts["autoDownsample"] is False for curve in page.series_curves.values())
 
 
 def test_export_writes_report_file(monkeypatch, tmp_path):
