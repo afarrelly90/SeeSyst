@@ -190,9 +190,10 @@ def test_price_search_is_explicit_tokens_are_session_only_and_country_change_cle
     widget.find_prices()
     qtbot.waitUntil(lambda: not widget.busy)
     assert queries == [("Test GPU", "Ireland", "session-price-token")]
-    assert widget.price_table.item(0, 2).text() == "Not supplied"
+    assert "Shipping: Not supplied" in widget.offer_cards[0].detail.text()
+    assert widget.offer_cards[0].price.text() == "450.00 EUR"
     assert "session-price-token" not in str([widget.settings.value(key) for key in widget.settings.allKeys()])
-    widget.price_table.selectRow(0)
+    widget.offer_cards[0].choose.click()
     widget.use_price.setChecked(True)
     reference = widget.snapshot_for("explore")["price_reference"]
     assert reference["price"]["amount"] == "450.00"
@@ -204,6 +205,48 @@ def test_price_search_is_explicit_tokens_are_session_only_and_country_change_cle
     assert widget.currency.currentText() == "GBP"
     assert widget.offers == []
     assert widget.snapshot_for("explore")["price_reference"] is None
-    assert widget.price_table.item(0, 1).text() == "—"
+    assert widget.offer_cards[0].isHidden()
+    assert not widget.use_price.isEnabled()
     widget.clear_data()
     assert widget.price_token.text() == ""
+
+
+def test_upgrade_tabs_use_compact_cards_and_keep_technical_setup_collapsed(page):
+    from app.pages.upgrade_widgets import AdviceView
+    widget, analysis, _monitoring = page
+    assert [widget.tabs.tabText(index) for index in range(5)] == [
+        "Overview", "Your system", "Upgrade advice", "Compare a part", "Find prices"]
+    assert widget.hardware_details.body.isHidden()
+    assert widget.api_details.body.isHidden()
+    assert isinstance(widget.needs_output, AdviceView)
+    assert len(widget.resource_cards) == 6
+    card = widget.resource_cards["cpu_usage"]
+    assert card.badge.text() == "Watch"
+    assert card.value.text() == "95.0% peak"
+    assert "100.0% of samples" in card.detail.text()
+    analysis.series_updated.emit({**analysis.current_series, "data_revision": "new"})
+    assert widget.resource_cards["cpu_usage"] is card
+
+
+def test_advice_cards_keep_complete_text_available_without_resetting_scroll(page):
+    widget, analysis, _monitoring = page
+    text = """SUMMARY:
+**Balance expectation:** A workload-dependent estimate.
+**Evidence:** Memory pressure was measured.
+**Upgrade priority:** Check the memory-heavy apps first.
+**Confidence:** Partial coverage; frame times are unknown.
+ISSUES:
+- **Motherboard:** Confirm its BIOS support list before buying.
+RECOMMENDATIONS:
+1. **Keep the CPU:** No CPU need established. **Why:** Repeated CPU pressure was not measured. **Also needed:** No new parts yet. **Verify:** Compare representative frame times.
+"""
+    view = widget.needs_output
+    view.set_report(text)
+    assert view.priority_value.text() == "Check the memory-heavy apps first."
+    assert "Keep the CPU" in view.options[0].title.text()
+    assert "No new parts yet" in view.options[0].full.text()
+    assert view.full_response.body.isHidden()
+    view.checks.toggle.setChecked(True)
+    analysis.series_updated.emit({**analysis.current_series, "data_revision": "new"})
+    assert view.checks.toggle.isChecked()
+    assert "Motherboard:" in view.toPlainText()

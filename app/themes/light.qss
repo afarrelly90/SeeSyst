@@ -14,3 +14,10 @@
 @disk=#f39c35;
 @cpu_temp=#d94848;
 @gpu_temp=#f06595;
+@upcard=#ffffff;
+@upmuted=#586477;
+@upwarningbg=#fff0d6;
+@upwarningtext=#815000;
+@upquietbg=#edf1f7;
+@upquiettext=#4b596e;
+@upbutton=#266f9c;

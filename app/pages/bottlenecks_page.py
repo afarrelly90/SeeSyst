@@ -1,13 +1,12 @@
 """Dedicated, quiet upgrade workspace sharing Analysis' loaded observations."""
-from datetime import datetime
-from html import escape
+from datetime import datetime, timezone
 
 from PySide6.QtCore import Qt, QObject, Signal, QRunnable, QThreadPool, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QComboBox,
-    QSpinBox, QDoubleSpinBox, QLineEdit, QCheckBox, QTabWidget, QTextBrowser,
-    QTableWidget, QTableWidgetItem, QHeaderView, QScrollArea, QApplication,
+    QSpinBox, QDoubleSpinBox, QLineEdit, QCheckBox, QTabWidget,
+    QTableWidget, QTableWidgetItem, QHeaderView, QApplication, QButtonGroup,
 )
 
 from app.services import ai_provider_service as ai
@@ -15,7 +14,7 @@ from app.services import bottleneck_service as adviser
 from app.services import hardware_inventory as inventory
 from app.services import hardware_prices as prices
 from app.services import upgrade_catalog as catalog
-from app.services.ai_report_format import report_html
+from app.pages.upgrade_widgets import (Card, Disclosure, ResourceCard, AdviceView, CompatibilityView, OfferCard, scroll_page, text_label, tone)
 from app.services.settings_service import app_settings
 
 
@@ -46,14 +45,6 @@ def label(text, parent=None):
     return widget
 
 
-def browser(parent=None):
-    widget = QTextBrowser(parent)
-    widget.setOpenLinks(False)
-    widget.setOpenExternalLinks(False)
-    widget.document().setDocumentMargin(14)
-    return widget
-
-
 def table(headers, count, parent=None):
     widget = QTableWidget(count, len(headers), parent)
     widget.setHorizontalHeaderLabels(headers)
@@ -65,6 +56,18 @@ def table(headers, count, parent=None):
         for column in range(len(headers)):
             widget.setItem(row, column, QTableWidgetItem("—"))
     return widget
+
+
+def field_cell(title, widget):
+    body = QWidget()
+    body.setProperty("upRole", "canvas")
+    layout = QVBoxLayout(body)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(5)
+    layout.addWidget(text_label(title, "eyebrow"))
+    widget.setMinimumWidth(0)
+    layout.addWidget(widget)
+    return body
 
 
 class BottlenecksPage(QWidget):
@@ -110,8 +113,8 @@ class BottlenecksPage(QWidget):
         font.setBold(True)
         title.setFont(font)
         outer.addWidget(title)
-        outer.addWidget(label("Find what may limit your workload, decide whether an upgrade is useful, and check the whole upgrade path."))
-        self.snapshot = label("Waiting for Analysis readings. Set your hardware and goals before asking for advice.")
+        outer.addWidget(label("Check pressure, compare parts, and see what else needs changing."))
+        self.snapshot = text_label("Waiting for Analysis readings", "muted")
         outer.addWidget(self.snapshot)
         self.tabs = QTabWidget()
         outer.addWidget(self.tabs, 1)
@@ -132,60 +135,95 @@ class BottlenecksPage(QWidget):
         self.update_buttons()
 
     def _pressure_tab(self):
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        self.headline, self.coverage = label(""), label("")
-        layout.addWidget(self.headline)
-        layout.addWidget(self.coverage)
+        page, layout = scroll_page()
+        hero = Card("Where to start")
+        tone(hero, "accent")
+        self.headline, self.coverage = text_label("", "headline"), text_label("", "muted")
+        self.headline.setFixedHeight(46)
+        hero.box.addWidget(self.headline)
+        hero.box.addWidget(self.coverage)
+        layout.addWidget(hero)
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        self.resource_cards = {}
+        for index, (key, name) in enumerate((("cpu_usage", "Processor"), ("gpu_usage", "Graphics"),
+                ("ram_usage", "Memory"), ("gpu_memory_usage", "Graphics memory"),
+                ("disk_usage", "Storage space"), ("disk_active_time", "Disk activity"))):
+            card = ResourceCard(name)
+            self.resource_cards[key] = card
+            grid.addWidget(card, index // 3, index % 3)
+        layout.addLayout(grid)
+        foot = QHBoxLayout()
+        foot.addWidget(text_label("High readings are clues. Check them during the workload you want to improve.", "muted"), 1)
+        next_button = QPushButton("Set your goals →")
+        next_button.clicked.connect(lambda: self.tabs.setCurrentWidget(self.profile_tab))
+        foot.addWidget(next_button)
+        layout.addLayout(foot)
+        details = Disclosure("How these readings were judged")
+        self.paired, self.cooling = text_label("", "muted"), text_label("", "muted")
+        details.content.addWidget(self.paired)
+        details.content.addWidget(self.cooling)
+        details.content.addWidget(text_label(adviser.LIMITATION, "muted"))
+        details.content.addWidget(text_label("Historical readings may predate a hardware change. App pressure thresholds are investigation triggers, not hardware safety limits.", "muted"))
         self.pressure_table = table(["Resource", "Observed reading", "Signal", "What to check"], 6)
         self.pressure_table.setFixedHeight(6 * 54 + 32)
-        self.pressure_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self.pressure_table.setColumnWidth(0, 100)
+        self.pressure_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         for row in range(6):
             self.pressure_table.setRowHeight(row, 54)
-        layout.addWidget(self.pressure_table, 1)
-        self.paired, self.cooling = label(""), label("")
-        layout.addWidget(self.paired)
-        layout.addWidget(self.cooling)
-        layout.addWidget(label(adviser.LIMITATION))
-        next_button = QPushButton("Set hardware && goals →")
-        next_button.clicked.connect(lambda: self.tabs.setCurrentWidget(self.profile_tab))
-        layout.addWidget(next_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        details.content.addWidget(self.pressure_table)
+        layout.addWidget(details)
         layout.addStretch()
-        self.tabs.addTab(page, "Measured pressure")
+        self.tabs.addTab(page, "Overview")
 
     def _profile_tab(self):
-        self.profile_tab = QScrollArea()
-        self.profile_tab.setWidgetResizable(True)
-        body = QWidget()
-        layout = QVBoxLayout(body)
-        layout.addWidget(label("Check detected details and fill the unknowns. PSU, case clearance and BIOS compatibility cannot be certified automatically."))
+        self.profile_tab, layout = scroll_page()
+        goals_card = Card("1  Your target", "Choose the experience and budget you are aiming for.")
+        self.workload, self.resolution = QComboBox(), QComboBox()
+        self.workload.addItems(["Gaming", "General use", "Creative / rendering", "AI / compute"])
+        self.resolution.addItems(["Not specified", "1920 × 1080", "2560 × 1440", "3840 × 2160", "3440 × 1440"])
+        self.fps = QSpinBox()
+        self.fps.setRange(0, 1000)
+        self.fps.setSpecialValueText("Not specified")
+        self.fps.setSuffix(" FPS / Hz")
+        self.country, self.currency = QComboBox(), QComboBox()
+        self.country.addItems(list(prices.COUNTRIES))
+        self.currency.addItems(["EUR", "GBP", "USD", "CAD", "AUD"])
+        self.budget = QSpinBox()
+        self.budget.setRange(0, 100000)
+        self.budget.setSingleStep(50)
+        self.budget.setSpecialValueText("Not set")
+        self.notes = QLineEdit()
+        self.notes.setMaxLength(300)
+        self.notes.setPlaceholderText("For example: stutters in a game, slow renders, or settings you want to use")
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        for index, (title, widget) in enumerate((("Main use", self.workload), ("Resolution", self.resolution),
+                ("Native FPS / refresh target", self.fps), ("Shopping country", self.country),
+                ("Total upgrade budget", self.budget), ("Budget currency", self.currency))):
+            grid.addWidget(field_cell(title, widget), index // 3, index % 3)
+        grid.addWidget(field_cell("What would you like to improve?", self.notes), 2, 0, 1, 3)
+        goals_card.box.addLayout(grid)
+        self.representative = QCheckBox("My recorded history includes this workload")
+        goals_card.box.addWidget(self.representative)
+        layout.addWidget(goals_card)
+        hardware = Card("2  Your current system", "Check the detected models. You can correct any field.")
+        row = QHBoxLayout()
         self.detect_button = QPushButton("Detect hardware")
         self.detect_button.clicked.connect(self.detect_hardware)
-        self.detect_status = label("Hardware has not been detected in this session.")
-        row = QHBoxLayout()
+        self.detect_status = text_label("Not detected in this session", "muted")
         row.addWidget(self.detect_button)
         row.addWidget(self.detect_status, 1)
-        layout.addLayout(row)
+        hardware.box.addLayout(row)
         self.fields = {}
-        grid = QGridLayout()
-        definitions = [("cpu", "CPU"), ("gpu", "GPU(s)"), ("motherboard", "Motherboard / revision"),
-                       ("system_model", "PC / laptop model"), ("psu_model", "Power supply model"),
-                       ("case_cooler", "Case / cooler / clearance"), ("storage_notes", "Storage / available slots")]
-        for index, (key, title) in enumerate(definitions):
+        for key in ("cpu", "gpu", "motherboard", "system_model", "psu_model", "case_cooler", "storage_notes"):
             edit = QLineEdit()
             edit.setMaxLength(120)
-            edit.setPlaceholderText("Unknown — add details if available")
+            edit.setPlaceholderText("Add if known")
             edit.textEdited.connect(lambda _text, name=key: self.profile_edited(name))
             self.fields[key] = edit
-            row, column = index // 2, (index % 2) * 2
-            grid.addWidget(label(title), row, column)
-            grid.addWidget(edit, row, column + 1)
-        self.device = QComboBox()
+        self.device, self.socket, self.ram_type = QComboBox(), QComboBox(), QComboBox()
         self.device.addItems(["Unknown", "Desktop", "Laptop"])
-        self.socket = QComboBox()
         self.socket.addItems(["Unknown", "AM4", "AM5", "LGA1151", "LGA1200", "LGA1700", "LGA1851"])
-        self.ram_type = QComboBox()
         self.ram_type.addItems(["Unknown", "DDR3", "DDR4", "DDR5", "LPDDR4", "LPDDR5"])
         self.ram = QDoubleSpinBox()
         self.ram.setRange(0, 2048)
@@ -196,48 +234,37 @@ class BottlenecksPage(QWidget):
         self.psu.setSingleStep(50)
         self.psu.setSuffix(" W")
         self.psu.setSpecialValueText("Unknown")
-        for index, (title, widget, key) in enumerate((("Device type", self.device, "device_type"),
-                ("CPU socket (confirm)", self.socket, "cpu_socket"), ("Memory type", self.ram_type, "ram_type"),
-                ("Installed memory", self.ram, "ram_gb"), ("PSU rated power", self.psu, "psu_w")), len(definitions)):
-            row, column = index // 2, (index % 2) * 2
-            grid.addWidget(label(title), row, column)
-            grid.addWidget(widget, row, column + 1)
+        for key, widget in (("device_type", self.device), ("cpu_socket", self.socket), ("ram_type", self.ram_type),
+                            ("ram_gb", self.ram), ("psu_w", self.psu)):
             signal = widget.currentTextChanged if isinstance(widget, QComboBox) else widget.valueChanged
             signal.connect(lambda _value, name=key: self.profile_edited(name))
-        layout.addLayout(grid)
-        layout.addWidget(label("Your goals"))
-        goals = QGridLayout()
-        self.workload = QComboBox()
-        self.workload.addItems(["Gaming", "General use", "Creative / rendering", "AI / compute"])
-        self.resolution = QComboBox()
-        self.resolution.addItems(["Not specified", "1920 × 1080", "2560 × 1440", "3840 × 2160", "3440 × 1440"])
-        self.fps = QSpinBox()
-        self.fps.setRange(0, 1000)
-        self.fps.setSpecialValueText("Not specified")
-        self.fps.setSuffix(" FPS / Hz")
-        self.country = QComboBox()
-        self.country.addItems(list(prices.COUNTRIES))
-        self.currency = QComboBox()
-        self.currency.addItems(["EUR", "GBP", "USD", "CAD", "AUD"])
-        self.budget = QSpinBox()
-        self.budget.setRange(0, 100000)
-        self.budget.setSingleStep(50)
-        self.budget.setSpecialValueText("Not set")
-        self.notes = QLineEdit()
-        self.notes.setMaxLength(300)
-        self.notes.setPlaceholderText("Games / apps, symptoms, settings, ray tracing or VRAM needs")
-        for index, (title, widget) in enumerate((("Workload", self.workload), ("Resolution target", self.resolution),
-                ("Native FPS / refresh target", self.fps), ("Shopping country", self.country),
-                ("Currency", self.currency), ("Whole-upgrade budget", self.budget), ("Workload / symptoms", self.notes))):
-            row, column = index // 2, (index % 2) * 2
-            goals.addWidget(label(title), row, column)
-            goals.addWidget(widget, row, column + 1, 1, 3 if widget is self.notes else 1)
-        layout.addLayout(goals)
-        self.representative = QCheckBox("This history includes the workloads I want to improve")
-        layout.addWidget(self.representative)
+        primary = QGridLayout()
+        primary.setSpacing(12)
+        for index, (title, widget) in enumerate((("Processor", self.fields["cpu"]), ("Graphics card(s)", self.fields["gpu"]),
+                ("Motherboard / revision", self.fields["motherboard"]), ("Installed memory", self.ram),
+                ("Memory type", self.ram_type), ("Device type", self.device))):
+            primary.addWidget(field_cell(title, widget), index // 3, index % 3)
+        hardware.box.addLayout(primary)
+        self.hardware_details = Disclosure("Power supply, socket, case and storage")
+        advanced = QGridLayout()
+        advanced.setSpacing(12)
+        for index, (title, widget) in enumerate((("PC / laptop model", self.fields["system_model"]), ("CPU socket · confirm manually", self.socket),
+                ("PSU rated power", self.psu), ("Power supply model", self.fields["psu_model"]),
+                ("Case / cooler / clearance", self.fields["case_cooler"]), ("Storage / available slots", self.fields["storage_notes"]))):
+            advanced.addWidget(field_cell(title, widget), index // 3, index % 3)
+        self.hardware_details.content.addLayout(advanced)
+        self.hardware_details.content.addWidget(text_label("A model name or matching socket does not certify fit. Check the exact board, BIOS, PSU connectors and physical clearance before buying.", "muted"))
+        hardware.box.addWidget(self.hardware_details)
+        layout.addWidget(hardware)
+        privacy = Disclosure("What is remembered / shared?")
+        privacy.content.addWidget(text_label("Country, budget and target preferences are remembered. Hardware, notes, advice and price tokens stay in this session. No serial numbers or user/computer names are collected.", "muted"))
+        privacy.content.addWidget(text_label("Nothing is sent to AI until you allow a snapshot and request advice. Hardware detection is a local read-only check.", "muted"))
+        layout.addWidget(privacy)
+        layout.addStretch()
         for key in ("workload", "resolution", "country", "currency"):
             widget = getattr(self, key)
-            value = str(self.settings.value("upgrades/" + key, widget.currentText()))
+            default = prices.COUNTRIES[self.country.currentText()][1] if key == "currency" else widget.currentText()
+            value = str(self.settings.value("upgrades/" + key, default))
             if widget.findText(value) >= 0:
                 widget.setCurrentText(value)
         for key in ("fps", "budget"):
@@ -251,115 +278,142 @@ class BottlenecksPage(QWidget):
             signal = (widget.currentTextChanged if isinstance(widget, QComboBox) else widget.valueChanged
                       if isinstance(widget, QSpinBox) else widget.toggled if isinstance(widget, QCheckBox) else widget.textChanged)
             signal.connect(self.inputs_changed)
-        layout.addWidget(label("Hardware details and advice stay in this session. Only country, currency, budget and target preferences are remembered. No serial numbers, computer/user names or product IDs are collected."))
-        layout.addStretch()
-        self.profile_tab.setWidget(body)
-        self.tabs.addTab(self.profile_tab, "Hardware && goals")
+        self.tabs.addTab(self.profile_tab, "Your system")
 
     def _advice_tab(self, mode, title):
-        page = QWidget()
-        layout = QVBoxLayout(page)
+        page, layout = scroll_page()
         if mode == "explore":
+            selector = Card("Choose an upgrade to compare", "Check a part you have in mind, or ask for suitable options.")
             row = QHBoxLayout()
-            self.category = QComboBox()
+            self.category, self.candidate = QComboBox(), QComboBox()
             self.category.addItems(["GPU", "CPU", "Memory", "Storage"])
-            self.candidate = QComboBox()
             self.candidate.setEditable(True)
             self.candidate.lineEdit().setMaxLength(120)
-            row.addWidget(label("Upgrade to explore"))
             row.addWidget(self.category)
             row.addWidget(self.candidate, 1)
-            price_button = QPushButton("Look up this part")
+            price_button = QPushButton("Find prices")
             price_button.clicked.connect(self.lookup_candidate)
             row.addWidget(price_button)
+            selector.box.addLayout(row)
             self.category.currentTextChanged.connect(self.populate_candidates)
             self.candidate.currentTextChanged.connect(self.inputs_changed)
-            layout.addLayout(row)
-            self.compatibility_output = browser()
-            self.compatibility_output.setMaximumHeight(150)
+            layout.addWidget(selector)
+            self.compatibility_output = CompatibilityView()
             layout.addWidget(self.compatibility_output)
-        else:
-            layout.addWidget(label("Telemetry first: ask whether an upgrade would help, which component to investigate, and what else must change. Keeping the current system is a valid recommendation."))
-        setattr(self, mode + "_context", label("Uses your configured AI provider. Review Hardware & goals first."))
-        getattr(self, mode + "_context").setFixedHeight(48)
-        layout.addWidget(getattr(self, mode + "_context"))
-        consent = QCheckBox("Send this snapshot to my AI provider")
-        consent.setChecked(False)
-        setattr(self, mode + "_consent", consent)
-        layout.addWidget(consent)
-        layout.addWidget(label("Includes hardware details, selected telemetry, app summaries and goals. Uses your provider account; API charges may apply. Requests run only when you choose the button below."))
-        consent.toggled.connect(self.update_buttons)
+        request = Card("Ask for an upgrade plan" if mode == "needs" else "Ask for a comparison")
         row = QHBoxLayout()
-        run = QPushButton("Analyse measured needs" if mode == "needs" else "Compare upgrade options")
+        provider, state = text_label("", "muted"), text_label("", "badge")
+        setattr(self, mode + "_provider", provider)
+        setattr(self, mode + "_state", state)
+        row.addWidget(provider, 1)
+        row.addWidget(state)
+        request.box.addLayout(row)
+        consent = QCheckBox("Allow this snapshot to be sent to my AI provider")
+        setattr(self, mode + "_consent", consent)
+        request.box.addWidget(consent)
+        consent.toggled.connect(self.update_buttons)
+        actions = QHBoxLayout()
+        run = QPushButton("Find useful upgrades" if mode == "needs" else "Compare this upgrade")
+        run.setProperty("upRole", "primary")
         setattr(self, mode + "_run", run)
         run.clicked.connect(lambda _checked=False, kind=mode: self.run_advice(kind))
-        row.addWidget(run)
+        actions.addWidget(run)
         copy = QPushButton("Copy advice")
+        setattr(self, mode + "_copy", copy)
         copy.clicked.connect(lambda _checked=False, kind=mode: QApplication.clipboard().setText(self.reports.get(kind, {}).get("text", "")))
-        row.addWidget(copy)
-        row.addStretch()
-        layout.addLayout(row)
-        output = browser()
-        output.setPlainText("No advice requested yet. Requests run only when you choose the button above.")
+        actions.addWidget(copy)
+        actions.addStretch()
+        edit = QPushButton("Edit system / goals")
+        edit.clicked.connect(lambda: self.tabs.setCurrentWidget(self.profile_tab))
+        actions.addWidget(edit)
+        request.box.addLayout(actions)
+        helper = text_label("", "muted")
+        setattr(self, mode + "_helper", helper)
+        request.box.addWidget(helper)
+        layout.addWidget(request)
+        output = AdviceView(page)
+        output.setPlainText("No advice requested yet.")
         setattr(self, mode + "_output", output)
-        layout.addWidget(output, 1)
-        age_note = " Review overdue; check current manufacturer specifications." if catalog.context()["stale"] else ""
-        layout.addWidget(label(f"Manufacturer reference set reviewed {catalog.REVIEWED}: selected desktop candidates, not a live market ranking or price feed. Exact part fit and performance need verification." + age_note))
+        layout.addWidget(output)
+        information = Disclosure("Report details, sources and data sharing")
+        context = text_label("", "muted")
+        setattr(self, mode + "_context", context)
+        information.content.addWidget(context)
+        information.content.addWidget(text_label("Requests share hardware models, the selected readings, app summaries, goals and any selected price reference. Uses your provider account; API charges may apply.", "muted"))
+        age_note = " Review overdue." if catalog.context()["stale"] else ""
+        information.content.addWidget(text_label(f"Reference set reviewed {catalog.REVIEWED}.{age_note} Selected desktop candidates; not a live market ranking or price feed. Verify exact part fit and game-specific performance.", "muted"))
         sources = QHBoxLayout()
-        for name, url in (("NVIDIA specifications", catalog.NVIDIA), ("AMD GPU specifications", catalog.AMD_GPU), ("AMD CPU platforms", catalog.AMD_CPU), ("Intel platform", catalog.INTEL_CPU)):
+        for name, url in (("NVIDIA GPUs", catalog.NVIDIA), ("AMD GPUs", catalog.AMD_GPU), ("AMD CPUs", catalog.AMD_CPU), ("Intel platform", catalog.INTEL_CPU)):
             button = QPushButton(name)
             button.clicked.connect(lambda _checked=False, destination=url: QDesktopServices.openUrl(QUrl(destination)))
             sources.addWidget(button)
-        layout.addLayout(sources)
-        self.tabs.addTab(page, title)
+        information.content.addLayout(sources)
+        layout.addWidget(information)
+        layout.addStretch()
+        self.tabs.addTab(page, "Upgrade advice" if mode == "needs" else "Compare a part")
 
     def _prices_tab(self):
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.addWidget(label("Search an exact part/model. Retailer searches need no API account. Optional eBay API results need your own application access token and production Browse API access; this is separate from your AI key."))
+        page, layout = scroll_page()
+        search = Card("Find an exact part", "Search retailers in your browser, or load eBay offers below.")
         row = QHBoxLayout()
         self.price_query = QLineEdit()
         self.price_query.setMaxLength(120)
-        self.price_query.setPlaceholderText("Exact GPU / CPU / RAM kit / SSD model")
+        self.price_query.setPlaceholderText("For example: GeForce RTX 5070")
         row.addWidget(self.price_query, 1)
         retail, ebay = QPushButton("Search retailers"), QPushButton("Search eBay")
+        retail.setProperty("upRole", "primary")
         retail.clicked.connect(lambda: self.search_retail(True))
         ebay.clicked.connect(lambda: self.search_retail(False))
         row.addWidget(retail)
         row.addWidget(ebay)
-        layout.addLayout(row)
+        search.box.addLayout(row)
+        region = QHBoxLayout()
+        self.price_context = text_label("", "muted")
+        region.addWidget(self.price_context, 1)
+        change = QPushButton("Change country")
+        change.clicked.connect(lambda: self.tabs.setCurrentWidget(self.profile_tab))
+        region.addWidget(change)
+        search.box.addLayout(region)
+        layout.addWidget(search)
+        self.api_details = Disclosure("Optional: load live eBay offers in the app")
+        self.api_details.content.addWidget(text_label("Requires your own eBay application token and approved Browse API access. Separate from your AI key; the token stays in this session.", "muted"))
         token_row = QHBoxLayout()
         self.price_token = QLineEdit()
         self.price_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.price_token.setMaxLength(8192)
-        self.price_token.setPlaceholderText("Optional eBay application access token — session only")
+        self.price_token.setPlaceholderText("eBay application access token")
         token_row.addWidget(self.price_token, 1)
-        self.price_run = QPushButton("Find eBay offers")
+        self.price_run = QPushButton("Load offers")
         self.price_run.clicked.connect(self.find_prices)
         token_row.addWidget(self.price_run)
-        help_button = QPushButton("API access requirements")
+        help_button = QPushButton("How to get API access")
         help_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(prices.API_HELP)))
         token_row.addWidget(help_button)
-        layout.addLayout(token_row)
-        self.price_context = label("")
-        layout.addWidget(self.price_context)
-        self.price_table = table(["Listing / model (verify)", "Item price", "Shipping", "Condition"], 5)
-        for index in range(5):
-            self.price_table.setRowHeight(index, 64)
-        self.price_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        layout.addWidget(self.price_table, 1)
-        self.open_offer = QPushButton("Open selected offer")
-        self.open_offer.setEnabled(False)
-        self.open_offer.clicked.connect(self.open_selected_offer)
-        layout.addWidget(self.open_offer, alignment=Qt.AlignmentFlag.AlignLeft)
-        self.use_price = QCheckBox("Use the selected listing as a price reference — I checked its exact model and condition")
+        self.api_details.content.addLayout(token_row)
+        layout.addWidget(self.api_details)
+        self.offers_empty = Card("No in-app offers loaded", "Browser searches work without another API account. To display listings here, add an eBay token above and choose Load offers.")
+        layout.addWidget(self.offers_empty)
+        self.selected_offer = -1
+        self.offer_group = QButtonGroup(self)
+        self.offer_cards = [OfferCard() for _index in range(5)]
+        for index, card in enumerate(self.offer_cards):
+            self.offer_group.addButton(card.choose, index)
+            card.selected.connect(lambda position=index: self.select_offer(position))
+            card.opened.connect(lambda position=index: self.open_offer_at(position))
+            card.hide()
+            layout.addWidget(card)
+        self.use_price = QCheckBox("Include the selected price in advice · I checked the exact model and condition")
         self.use_price.toggled.connect(self.inputs_changed)
-        self.price_table.itemSelectionChanged.connect(self.inputs_changed)
         layout.addWidget(self.use_price)
-        self.price_note = label("No live prices loaded. Offers may exclude shipping, tax/import charges or delivery restrictions. No currency conversion or whole-build total is inferred.")
+        self.price_note = text_label("Item prices are not total upgrade costs. Check shipping, tax/import fees and availability at checkout.", "muted")
         layout.addWidget(self.price_note)
+        price_details = Disclosure("What these prices include / what to check")
+        self.price_source_detail = text_label("A marketplace search does not cover every seller. Check the exact model, condition, delivery restrictions and total checkout cost before buying.", "muted")
+        price_details.content.addWidget(self.price_source_detail)
+        layout.addWidget(price_details)
+        layout.addStretch()
         self.price_query.textChanged.connect(self.clear_prices)
-        self.tabs.addTab(page, "Prices && sources")
+        self.tabs.addTab(page, "Find prices")
         self.populate_candidates()
 
     def profile_edited(self, key):
@@ -405,7 +459,7 @@ class BottlenecksPage(QWidget):
             return
         self.preference_timer.start(250)
         checks = adviser.compatibility(self.profile(), self.candidate.currentText())
-        self.compatibility_output.setHtml("".join(f"<p><b>{escape(name)} — {escape(state)}:</b> {escape(detail)}</p>" for name, state, detail in checks))
+        self.compatibility_output.set_checks(checks)
         self.update_buttons()
 
     def save_preferences(self):
@@ -430,8 +484,13 @@ class BottlenecksPage(QWidget):
             configured = False
         for mode in ("needs", "explore"):
             button = getattr(self, mode + "_run")
-            button.setEnabled(not self.busy and configured and self.history_matches() and getattr(self, mode + "_consent").isChecked())
+            hardware_ready = bool(self.fields["cpu"].text() and self.fields["gpu"].text())
+            history_ready = mode != "needs" or self.series.get("enough_data", False)
+            targets_ready = mode != "explore" or self.workload.currentText() != "Gaming" or (self.fps.value() and self.resolution.currentText() != "Not specified")
+            button.setEnabled(bool(not self.busy and configured and self.history_matches() and hardware_ready
+                                   and history_ready and targets_ready and getattr(self, mode + "_consent").isChecked()))
             report = self.reports.get(mode)
+            getattr(self, mode + "_copy").setEnabled(bool(report))
             context = f"{config.label} / {config.model or 'choose a model in AI settings'} · {self.range.currentText()}"
             if report:
                 same = report["identity"] == adviser.identity(self.snapshot_for(mode), config)
@@ -440,8 +499,22 @@ class BottlenecksPage(QWidget):
                            + f"\nNext request: {config.label} / {config.model}")
             else:
                 context += " · No advice generated for this session"
+            getattr(self, mode + "_output").provenance.setText(
+                f"Generated {report['created']} · {report['provider']} / {report['model']}" + (" · Earlier inputs/readings" if not same else "") if report else "")
             getattr(self, mode + "_context").setText(context)
             getattr(self, mode + "_context").setToolTip("AI destination: " + config.url)
+            getattr(self, mode + "_provider").setText(f"{config.label} · {config.model or 'No model selected'}")
+            badge = getattr(self, mode + "_state")
+            badge.setText("Working" if self.busy else "Earlier snapshot" if report and not same else "Advice ready" if report else "Not requested")
+            tone(badge, "warning" if report and not same else "quiet")
+            helper = ("Set up your AI provider in Settings first." if not configured else
+                      "Waiting for the selected history period." if not self.history_matches() else
+                      "Add your CPU and GPU in Your system first." if not hardware_ready else
+                      "More monitoring is needed before recommending a purchase." if not history_ready else
+                      "Choose a resolution and native FPS target in Your system." if not targets_ready else
+                      "Allow the snapshot above to enable the request." if not getattr(self, mode + "_consent").isChecked() else
+                      "Ready. Uses your current system and selected history; API charges may apply.")
+            getattr(self, mode + "_helper").setText(helper)
         self.detect_button.setEnabled(not self.busy)
         self.price_run.setEnabled(not self.busy)
 
@@ -472,8 +545,10 @@ class BottlenecksPage(QWidget):
         self.series = series or {}
         report = adviser.pressure(self.series)
         self.headline.setText(report["headline"])
-        self.coverage.setText(report["coverage"])
+        self.coverage.setText("High readings are investigation signals, not a confirmed FPS limit.")
+        metrics = self.series.get("statistics", {}).get("metrics", {})
         for index, row in enumerate(report["rows"]):
+            self.resource_cards[row["key"]].update_reading(row, metrics.get(row["key"], {}))
             for column, key in enumerate(("label", "reading", "status", "action")):
                 item = self.pressure_table.item(index, column)
                 if item.text() != row[key]:
@@ -481,7 +556,7 @@ class BottlenecksPage(QWidget):
                     item.setToolTip(row[key])
         self.paired.setText(report["paired"])
         self.cooling.setText(report["cooling"])
-        self.snapshot.setText(f"{self.range.currentText()} · {report['coverage']} Hardware details describe this session; older readings may predate hardware changes.")
+        self.snapshot.setText(f"{self.range.currentText()} · {self.series.get('observed_seconds', 0) / 3600:.1f} hours recorded · {self.series.get('coverage', 0):.0%} coverage")
         self.last_refresh = datetime.now()
         self.update_buttons()
 
@@ -544,13 +619,13 @@ class BottlenecksPage(QWidget):
             return
         profile = self.profile()
         if not profile.get("cpu") or not profile.get("gpu"):
-            self.status.setText("Detect or enter the current CPU and GPU in Hardware & goals first.")
+            self.status.setText("Detect or enter the current CPU and GPU in Your system first.")
             return
         if mode == "needs" and not self.series.get("enough_data"):
             self.status.setText("More monitoring is needed for measured upgrade advice. Optional exploration can use hardware and goals with limited telemetry.")
             return
         if mode == "explore" and self.workload.currentText() == "Gaming" and (not self.fps.value() or self.resolution.currentText() == "Not specified"):
-            self.status.setText("Set a resolution and native FPS/refresh target in Hardware & goals for a useful gaming comparison.")
+            self.status.setText("Set a resolution and native FPS/refresh target in Your system for a useful gaming comparison.")
             return
         try:
             config = ai.load_config(self.settings).validate()
@@ -587,7 +662,7 @@ class BottlenecksPage(QWidget):
                                   "provider": config.label, "model": config.model, "range": self.range.currentText()}
             output = getattr(self, kind + "_output")
             position = output.verticalScrollBar().value()
-            output.setHtml(report_html(result))
+            output.set_report(result)
             output.verticalScrollBar().setValue(position)
             self.status.setText("Advice is ready. This is a snapshot, not verified compatibility or a purchase guarantee.")
         self.update_buttons()
@@ -612,14 +687,26 @@ class BottlenecksPage(QWidget):
 
     def clear_prices(self, *_args):
         self.offers = []
-        if not hasattr(self, "price_table"):
+        self.selected_offer = -1
+        if not hasattr(self, "offer_cards"):
             return
-        self.open_offer.setEnabled(False)
         self.use_price.setChecked(False)
-        self.price_context.setText("Shopping country: " + self.country.currentText() + ". Searches send only the part query and marketplace, not your hardware profile.")
-        for row in range(5):
-            for column in range(4):
-                self.price_table.item(row, column).setText("—")
+        self.use_price.setEnabled(False)
+        self.use_price.hide()
+        self.price_context.setText("Shopping in " + self.country.currentText() + " · Browser searches need no API token")
+        self.offer_group.setExclusive(False)
+        for card in self.offer_cards:
+            card.choose.setChecked(False)
+            card.title.clear()
+            card.price.clear()
+            card.detail.clear()
+            tone(card, "quiet")
+            card.hide()
+        self.offer_group.setExclusive(True)
+        self.offers_empty.show()
+        self.offers_empty.heading.setText("No in-app offers loaded")
+        self.offers_empty.caption.setText("Browser searches need no extra account. To display listings here, add an eBay token above and choose Load offers.")
+        self.price_note.setText("Item prices are not total upgrade costs. Check shipping, tax/import fees and availability at checkout.")
 
     def lookup_candidate(self):
         candidate = self.candidate.currentText().strip()
@@ -630,7 +717,7 @@ class BottlenecksPage(QWidget):
         self.tabs.setCurrentIndex(4)
 
     def selected_price_reference(self):
-        row = self.price_table.currentRow()
+        row = self.selected_offer
         if self.use_price.isChecked() and 0 <= row < len(self.offers):
             offer = self.offers[row]
             return {key: offer[key] for key in ("title", "price", "shipping", "condition")} | {
@@ -654,25 +741,43 @@ class BottlenecksPage(QWidget):
     def show_prices(self, result):
         self.offers = result["offers"]
         self.price_checked_at = result["checked_at"]
-        self.price_context.setText(f"{result['country']} · {result['query']} · Checked {result['checked_at']} (UTC)")
-        self.price_note.setText(result["note"])
-        for row, offer in enumerate(self.offers):
-            price = offer["price"]
-            shipping = offer.get("shipping")
-            values = (offer["title"], price["amount"] + " " + price["currency"],
-                      shipping["amount"] + " " + shipping["currency"] if shipping else "Not supplied", offer["condition"])
-            for column, value in enumerate(values):
-                self.price_table.item(row, column).setText(value)
-                self.price_table.item(row, column).setToolTip(value)
-        self.open_offer.setEnabled(bool(self.offers))
+        try:
+            checked = datetime.fromisoformat(result["checked_at"]).astimezone(timezone.utc)
+            when = checked.strftime("Checked %d %b, %H:%M UTC")
+        except (ValueError, TypeError):
+            when = "Check time unavailable"
+        self.price_context.setText(f"{result['country']} · {when} · {len(self.offers)} listing(s)")
+        self.price_context.setToolTip(result["checked_at"])
+        self.price_note.setText("Shipping and tax may be extra. Verify the exact model, condition and stock at checkout.")
+        self.price_source_detail.setText(result["note"])
+        for row, card in enumerate(self.offer_cards):
+            card.setVisible(row < len(self.offers))
+            if row < len(self.offers):
+                card.set_offer(self.offers[row])
+        self.offers_empty.setVisible(not self.offers)
+        if not self.offers:
+            self.offers_empty.heading.setText("No matching listings returned")
+            self.offers_empty.caption.setText("Try a more exact model name or search retailers. One marketplace does not cover every seller.")
+        self.use_price.setVisible(bool(self.offers))
         self.status.setText("Offers loaded; verify the exact model and total checkout cost." if self.offers else "No usable offers returned. Try a more exact model or retailer searches.")
 
-    def open_selected_offer(self):
-        row = self.price_table.currentRow()
+    def select_offer(self, row):
+        if 0 <= row < len(self.offers):
+            self.selected_offer = row
+            self.offer_cards[row].choose.setChecked(True)
+            for index, card in enumerate(self.offer_cards):
+                tone(card, "accent" if index == row else "quiet")
+            self.use_price.setEnabled(True)
+            self.inputs_changed()
+
+    def open_offer_at(self, row):
         if 0 <= row < len(self.offers):
             url = prices.offer_url(self.offers[row]["url"])
             if url:
                 QDesktopServices.openUrl(QUrl(url))
+
+    def open_selected_offer(self):
+        self.open_offer_at(self.selected_offer)
 
     def clear_data(self):
         self.clear_advice()

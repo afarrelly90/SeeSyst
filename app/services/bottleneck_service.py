@@ -29,7 +29,7 @@ def pressure(series):
         signal = fraction is not None and count >= 100 and fraction >= .05
         threshold = METRICS[key][2]
         reading = (f">={threshold}% in {fraction:.1%} of readings; peak {item['max']:.1f}%" if count else "No valid readings")
-        rows.append({"key": key, "label": label, "signal": signal, "reading": reading,
+        rows.append({"key": key, "label": label, "signal": signal, "reading": reading, "threshold": threshold,
                      "status": "Pressure signal" if signal else "More readings needed" if count < 100 else "No repeated high readings",
                      "action": action if signal else "No purchase justified by this reading alone."})
     pairs = statistics.get("paired_load", {})
@@ -125,9 +125,9 @@ Always explain knock-on costs and compatibility: CPU socket, exact board/revisio
 For laptops, do not recommend desktop CPU/GPU replacements; focus on verified service-manual-supported RAM/SSD options, settings and cooling. eGPU needs verified port/firmware and comes with performance limits. Without model-specific confirmation, mark RAM/SSD replaceability as unknown.
 Budget is the whole upgrade bundle in the requested currency, not just the headline part. No live prices or benchmarks are supplied by the reference catalog. An optional price_reference is one user-checked listing: use its stated currency, item price and shipping only, label its condition/time, do not convert currencies, invent fees, assume availability, or treat it as the whole bundle. If price_reference is absent or bundle costs are incomplete, do not claim candidates fit a budget or estimate current purchase totals. Supply a shortlist and missing price checks. Do not recommend a purchase from unverified model memory.
 Return plain Markdown, no HTML, links, tables or code fences. Use SUMMARY:, ISSUES:, RECOMMENDATIONS: headings.
-SUMMARY: four short bold-labelled lines: **Balance expectation:**, **Evidence:**, **Upgrade priority:**, **Confidence:**. At most 110 words total.
-ISSUES: up to five short bullets with **Component / dependency:** what is known, what remains unverified, and what else would need upgrading. At most 40 words each.
-RECOMMENDATIONS: up to three numbered options with **Part or action:** why it fits the stated goal, the supporting observation, the companion parts/checks and how to verify improvement. At most 60 words each. Avoid repeating generic caveats in every bullet.
+SUMMARY: four short bold-labelled lines: **Balance expectation:**, **Evidence:**, **Upgrade priority:**, **Confidence:**. At most 75 words total. Upgrade priority must give the main next action in at most 18 words. Use one concrete observation instead of listing all readings.
+ISSUES: up to five short bullets with **Component / dependency:** the important requirement or uncertainty and what else would need upgrading. At most 25 words each.
+RECOMMENDATIONS: up to three numbered options. Each is one line with **Part or action:** a short decision, then **Why:** the supporting observation, **Also needed:** companion parts or checks, **Verify:** how to judge improvement. At most 45 words per option. Avoid repeated general caveats and report introductions.
 """
 
 

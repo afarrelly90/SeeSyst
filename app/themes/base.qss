@@ -574,3 +574,29 @@ QFrame#analysis_metric_card[focused="false"] QLabel { color: @mutedtext; }
 QFrame#analysis_overview QListWidget { background: @bg; border: 1px solid @border; border-radius: 5px; }
 QFrame#analysis_overview QListWidget::item { padding-left: 8px; }
 QFrame#analysis_overview QTextBrowser { background: @bg; border: 1px solid @border; border-radius: 5px; padding: 8px; }
+
+/* Upgrade workspace: scoped cards, readable hierarchy and progressive detail. */
+QWidget#bottlenecks_page { background: @bg; }
+QWidget#bottlenecks_page QScrollArea { border: none; background: @bg; }
+QWidget#bottlenecks_page QWidget[upRole="canvas"] { background: transparent; border: none; }
+QWidget#bottlenecks_page QFrame[upRole="card"] { background: @upcard; border: 1px solid @border; border-radius: 9px; }
+QWidget#bottlenecks_page QFrame[upRole="card"][tone="accent"] { border-left: 3px solid @primary; }
+QWidget#bottlenecks_page QFrame[upRole="card"][tone="warning"] { border-left: 3px solid @upwarningtext; }
+QWidget#bottlenecks_page QFrame[upRole="disclosure"] { background: transparent; border: none; }
+QWidget#bottlenecks_page QLabel { background: transparent; border: none; padding: 0; }
+QWidget#bottlenecks_page QLabel[upRole="section"] { font-size: 11pt; font-weight: 600; }
+QWidget#bottlenecks_page QLabel[upRole="headline"] { font-size: 14pt; font-weight: 600; }
+QWidget#bottlenecks_page QLabel[upRole="metric"] { font-size: 16pt; font-weight: 600; }
+QWidget#bottlenecks_page QLabel[upRole="muted"], QWidget#bottlenecks_page QLabel[upRole="eyebrow"] { color: @upmuted; }
+QWidget#bottlenecks_page QLabel[upRole="eyebrow"] { font-size: 9pt; font-weight: 600; }
+QWidget#bottlenecks_page QLabel[upRole="badge"] { background: @upquietbg; color: @upquiettext; border-radius: 5px; padding: 3px 7px; font-size: 8pt; }
+QWidget#bottlenecks_page QLabel[upRole="badge"][tone="warning"] { background: @upwarningbg; color: @upwarningtext; }
+QWidget#bottlenecks_page QPushButton { min-height: 28px; padding: 3px 10px; border: 1px solid @border; border-radius: 5px; background: @upcard; }
+QWidget#bottlenecks_page QPushButton:hover { border-color: @primary; }
+QWidget#bottlenecks_page QPushButton[upRole="primary"]:enabled { background: @upbutton; color: #ffffff; border-color: @upbutton; font-weight: 600; }
+QWidget#bottlenecks_page QPushButton:disabled { color: @upmuted; }
+QWidget#bottlenecks_page QToolButton[upRole="disclosureButton"] { border: none; background: transparent; color: @upmuted; padding: 5px 0; text-align: left; }
+QWidget#bottlenecks_page QLineEdit, QWidget#bottlenecks_page QComboBox,
+QWidget#bottlenecks_page QSpinBox, QWidget#bottlenecks_page QDoubleSpinBox { background: @bg; border: 1px solid @border; border-radius: 5px; min-height: 28px; padding: 3px 7px; }
+QWidget#bottlenecks_page QCheckBox, QWidget#bottlenecks_page QRadioButton { background: transparent; }
+QWidget#bottlenecks_page QTabWidget::pane { border: none; background: @bg; }
