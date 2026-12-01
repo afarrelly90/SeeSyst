@@ -1,0 +1,209 @@
+import json
+import threading
+from types import SimpleNamespace
+
+import pytest
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QComboBox
+
+from app.pages import bottlenecks_page as module
+from app.services.telemetry_statistics import add_sample
+
+
+class Analysis(QObject):
+    series_updated = Signal(dict)
+
+    def __init__(self):
+        super().__init__()
+        combo = QComboBox()
+        combo.addItems(["7 Days", "30 Days", "Last 24 hours"])
+        self.ui = SimpleNamespace(analysis_range_combo=combo)
+        self.series_loading = False
+        self.current_context = ("7 Days", "All Metrics", "C")
+        self.refreshes = 0
+        statistics = {}
+        for index in range(120):
+            add_sample(statistics, 1000 + index * 3, {"cpu_usage": 95, "gpu_usage": 30, "ram_usage": 50})
+        self.current_series = {"statistics": statistics, "range_key": "7d", "coverage": .2,
+                               "observed_seconds": 360, "data_revision": "1", "enough_data": True}
+
+    def refresh(self):
+        self.refreshes += 1
+
+
+class Monitoring(QObject):
+    stats_updated = Signal(dict)
+    data_cleared = Signal()
+    _consent_granted = False
+    latest_stats = {}
+
+
+@pytest.fixture
+def page(qtbot, monkeypatch):
+    monkeypatch.setattr(module.ai, "load_config", lambda *_: module.ai.AIConfig("groq", "openai/gpt-oss-120b"))
+    monkeypatch.setattr(module.ai, "has_api_key", lambda *_: True)
+    monkeypatch.setattr(module.ai, "get_api_key", lambda *_: "private-test-key")
+    analysis, monitoring = Analysis(), Monitoring()
+    widget = module.BottlenecksPage(analysis, monitoring)
+    qtbot.addWidget(widget)
+    widget.apply_inventory({"cpu": "Test CPU", "gpu": "Test GPU", "motherboard": "Test board",
+                            "device_type": "Desktop", "ram_type": "DDR4", "ram_gb": 32,
+                            "storage": [], "modules": [], "memory_slots": 2})
+    yield widget, analysis, monitoring
+    widget.shutdown()
+
+
+def test_page_is_local_until_explicit_ai_request_and_has_ireland_gaming_defaults(page, monkeypatch):
+    widget, analysis, _monitoring = page
+    monkeypatch.setattr(module.adviser, "analyse", lambda *_: pytest.fail("must not call AI"))
+    widget.show()
+    assert widget.tabs.count() == 5
+    assert widget.country.currentText() == "Ireland"
+    assert widget.currency.currentText() == "EUR"
+    assert widget.workload.currentText() == "Gaming"
+    assert widget.budget.value() == 0
+    assert not widget.needs_consent.isChecked()
+    assert not widget.needs_run.isEnabled()
+    assert "CPU" in widget.headline.text()
+    item = widget.pressure_table.item(0, 1)
+    analysis.series_updated.emit({**analysis.current_series, "data_revision": "2"})
+    assert widget.pressure_table.item(0, 1) is item
+    widget.range.setCurrentText("30 Days")
+    assert analysis.ui.analysis_range_combo.currentText() == "30 Days"
+    widget.needs_consent.setChecked(True)
+    assert not widget.needs_run.isEnabled()
+    widget.run_advice("needs")
+    assert "Wait for the selected history period" in widget.status.text()
+
+
+def test_inventory_runs_off_gui_thread_and_preserves_user_edits(page, qtbot, monkeypatch):
+    widget, _analysis, _monitoring = page
+    started, release = threading.Event(), threading.Event()
+    threads = []
+    def detect():
+        threads.append(threading.get_ident())
+        started.set()
+        release.wait(2)
+        return {"cpu": "New detected CPU", "gpu": "Detected GPU", "device_type": "Desktop", "ram_gb": 16}
+    monkeypatch.setattr(module.inventory, "collect", detect)
+    main_thread = threading.get_ident()
+    widget.detect_hardware()
+    qtbot.waitUntil(started.is_set)
+    widget.fields["cpu"].setText("My corrected CPU")
+    widget.profile_edited("cpu")
+    release.set()
+    qtbot.waitUntil(lambda: not widget.busy)
+    assert threads != [main_thread]
+    assert widget.fields["cpu"].text() == "My corrected CPU"
+    assert widget.fields["gpu"].text() == "Detected GPU"
+    widget.save_preferences()
+    assert "My corrected CPU" not in str([widget.settings.value(key) for key in widget.settings.allKeys()])
+
+
+def test_ai_advice_is_background_formatted_and_new_telemetry_marks_it_older_without_discarding(page, qtbot, monkeypatch):
+    widget, analysis, _monitoring = page
+    started, release = threading.Event(), threading.Event()
+    captured = []
+    def analyse(snapshot, config, key):
+        captured.append((snapshot, key))
+        started.set()
+        release.wait(2)
+        return "SUMMARY: **Balance expectation:** A test hypothesis.\nISSUES: **BIOS:** Verify support.\nRECOMMENDATIONS:\n1. **Keep the system:** Test the workload first."
+    monkeypatch.setattr(module.adviser, "analyse", analyse)
+    widget.needs_consent.setChecked(True)
+    widget.run_advice("needs")
+    qtbot.waitUntil(started.is_set)
+    assert widget.busy
+    assert not widget.detect_button.isEnabled()
+    analysis.series_updated.emit({**analysis.current_series, "data_revision": "newer"})
+    release.set()
+    qtbot.waitUntil(lambda: not widget.busy)
+    assert "Balance expectation:" in widget.needs_output.toPlainText()
+    assert "**" not in widget.needs_output.toPlainText()
+    assert "Older inputs/readings" in widget.needs_context.text()
+    assert captured[0][1] == "private-test-key"
+    assert "private-test-key" not in json.dumps(captured[0][0])
+    monkeypatch.setattr(module.ai, "load_config", lambda *_: module.ai.AIConfig("openai", "other-model"))
+    widget.update_buttons()
+    assert "Advice: Groq / openai/gpt-oss-120b" in widget.needs_context.text()
+    assert "Next request: OpenAI / other-model" in widget.needs_context.text()
+
+
+def test_changed_goals_or_cleared_data_discards_inflight_advice(page, qtbot, monkeypatch):
+    widget, _analysis, monitoring = page
+    started, release = threading.Event(), threading.Event()
+    def analyse(*_args):
+        started.set()
+        release.wait(2)
+        return "SUMMARY: Old request must not appear"
+    monkeypatch.setattr(module.adviser, "analyse", analyse)
+    widget.needs_consent.setChecked(True)
+    widget.run_advice("needs")
+    qtbot.waitUntil(started.is_set)
+    widget.budget.setValue(500)
+    release.set()
+    qtbot.waitUntil(lambda: not widget.busy)
+    assert "discarded" in widget.status.text()
+    assert not widget.reports
+    started.clear()
+    release.clear()
+    widget.run_advice("needs")
+    qtbot.waitUntil(started.is_set)
+    monitoring.data_cleared.emit()
+    release.set()
+    qtbot.waitUntil(lambda: not widget.busy)
+    assert widget.needs_output.toPlainText() == "Advice cleared."
+    assert not widget.reports
+    assert not widget.fields["cpu"].text()
+
+
+def test_optional_gpu_comparison_requires_targets_and_updates_dependency_checks(page, monkeypatch):
+    widget, _analysis, _monitoring = page
+    monkeypatch.setattr(module.adviser, "analyse", lambda *_: pytest.fail("no request without targets"))
+    widget.explore_consent.setChecked(True)
+    widget.run_advice("explore")
+    assert "resolution" in widget.status.text()
+    widget.candidate.setCurrentText("GeForce RTX 5080")
+    widget.psu.setValue(500)
+    assert "Below reference requirement" in widget.compatibility_output.toPlainText()
+    widget.category.setCurrentText("CPU")
+    widget.candidate.setCurrentText("Ryzen 7 9800X3D")
+    widget.socket.setCurrentText("AM4")
+    assert "Replacement required" in widget.compatibility_output.toPlainText()
+    widget.device.setCurrentText("Laptop")
+    assert "Not a standard desktop-part replacement" in widget.compatibility_output.toPlainText()
+
+
+def test_price_search_is_explicit_tokens_are_session_only_and_country_change_clears_quotes(page, qtbot, monkeypatch):
+    widget, _analysis, _monitoring = page
+    opened, queries = [], []
+    monkeypatch.setattr(module.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()) or True)
+    def fetch(query, country, token):
+        queries.append((query, country, token))
+        return {"query": query, "country": country, "checked_at": "2026-12-01T10:00:00+00:00", "note": "Verify fees and fit.",
+                "offers": [{"title": "Exact test GPU", "price": {"amount": "450.00", "currency": "EUR"},
+                            "shipping": None, "condition": "New", "url": "https://www.ebay.ie/itm/123"}]}
+    monkeypatch.setattr(module.prices, "fetch", fetch)
+    widget.price_query.setText("Test GPU")
+    widget.price_token.setText("session-price-token")
+    assert not opened and not queries
+    widget.find_prices()
+    qtbot.waitUntil(lambda: not widget.busy)
+    assert queries == [("Test GPU", "Ireland", "session-price-token")]
+    assert widget.price_table.item(0, 2).text() == "Not supplied"
+    assert "session-price-token" not in str([widget.settings.value(key) for key in widget.settings.allKeys()])
+    widget.price_table.selectRow(0)
+    widget.use_price.setChecked(True)
+    reference = widget.snapshot_for("explore")["price_reference"]
+    assert reference["price"]["amount"] == "450.00"
+    assert reference["user_checked_model_and_condition"]
+    assert "session-price-token" not in json.dumps(reference)
+    widget.open_selected_offer()
+    assert opened == ["https://www.ebay.ie/itm/123"]
+    widget.country.setCurrentText("United Kingdom")
+    assert widget.currency.currentText() == "GBP"
+    assert widget.offers == []
+    assert widget.snapshot_for("explore")["price_reference"] is None
+    assert widget.price_table.item(0, 1).text() == "—"
+    widget.clear_data()
+    assert widget.price_token.text() == ""

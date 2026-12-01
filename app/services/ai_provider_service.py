@@ -16,7 +16,7 @@ from app.services import database_service as db
 from app.services.settings_service import app_settings
 
 PROVIDERS = {
-    "groq": ("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+    "groq": ("Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
     "openai": ("OpenAI", "https://api.openai.com/v1", ""),
     "gemini": ("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", ""),
     "custom": ("Custom (OpenAI-compatible)", "", ""),
@@ -29,7 +29,7 @@ _SESSION_KEYS = {}
 @dataclass(frozen=True)
 class AIConfig:
     provider: str = "groq"
-    model: str = "llama-3.3-70b-versatile"
+    model: str = "openai/gpt-oss-120b"
     base_url: str = ""
 
     @property
@@ -224,9 +224,15 @@ def analyse(config, api_key, telemetry, timeout=30):
         "App names and matches describe observed top-app appearances, not confirmed causes or whole-period usage. "
         "No measured fault does not establish safety or rule out hardware problems. If data is insufficient, say so instead of calling the system healthy."
     )
+    return complete(config, api_key, instructions, telemetry, timeout)
+
+
+def complete(config, api_key, instructions, data, timeout=30, max_tokens=4096, extra=None):
+    """Shared authenticated transport for explicit, user-requested AI features."""
     payload = {"model": config.model, "messages": [{"role": "system", "content": instructions},
-               {"role": "user", "content": "Analyse this system telemetry:\n" + json.dumps(telemetry, allow_nan=False)}]}
-    payload["max_completion_tokens" if config.provider in ("openai", "groq") else "max_tokens"] = 4096
+               {"role": "user", "content": "Analyse this system snapshot:\n" + json.dumps(data, allow_nan=False)}]}
+    payload["max_completion_tokens" if config.provider in ("openai", "groq") else "max_tokens"] = max_tokens
+    payload.update(extra or {})
     if config.provider == "openai":
         payload["store"] = False
     response = request_json(config, api_key, "chat/completions", payload, timeout)

@@ -2,7 +2,7 @@
 # main application window managing navigation and pages
 import os
 import sys
-from PySide6.QtWidgets import QMainWindow, QSystemTrayIcon, QMenu, QApplication, QMessageBox, QToolTip
+from PySide6.QtWidgets import QMainWindow, QSystemTrayIcon, QMenu, QApplication, QMessageBox, QToolTip, QToolButton
 from PySide6.QtCore import QPropertyAnimation, QEasingCurve, QSize
 from PySide6.QtCore import QSettings
 from app.pages.analysis_page import AnalysisPage
@@ -40,6 +40,7 @@ class MainWindow(QMainWindow):
             base_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         icon_path = os.path.join(base_path, "icons", "SeeSyst.png")
         self.setWindowIcon(QIcon(icon_path))
+        self.install_bottlenecks_navigation(base_path)
         self.settings = QSettings("SeeSyst", "SeeSyst")
 
         # background monitoring always running
@@ -51,6 +52,11 @@ class MainWindow(QMainWindow):
         self.monitoring_page = StatsPage(self.ui, self.monitoring_service)
         self.cleanup_page = CleanupPage(self.ui)
         self.analysis_page = AnalysisPage(self.ui, self.monitoring_service)
+        if hasattr(self.analysis_page, "bottlenecks_button"):
+            self.analysis_page.bottlenecks_button.setIcon(self.ui.bottlenecks_button.icon())
+        self.bottlenecks_page = None
+        if hasattr(self.analysis_page, "bottlenecks_requested"):
+            self.analysis_page.bottlenecks_requested.connect(self.open_bottlenecks)
         self.history_page = HistoryPage(self.ui)
         # navigation
         self.ui.sidebar_button.clicked.connect(self.minMax_sidebar)
@@ -60,6 +66,7 @@ class MainWindow(QMainWindow):
         self.ui.cleanup_button.clicked.connect(lambda: self.show_page(self.ui.cleanup_page, self.ui.cleanup_button))
         self.ui.history_button.clicked.connect(lambda: self.show_page(self.ui.history_page, self.ui.history_button))
         self.ui.analysis_button.clicked.connect(lambda: self.show_page(self.ui.analysis_page, self.ui.analysis_button))
+        self.ui.bottlenecks_button.clicked.connect(self.open_bottlenecks)
 
         # only enable tray in production (frozen exe), not in development
         self.is_production = getattr(sys, 'frozen', False)
@@ -67,9 +74,12 @@ class MainWindow(QMainWindow):
         clear_monitoring_cache = getattr(self.monitoring_page, "clear_history_cache", None)
         if not callable(clear_monitoring_cache):
             clear_monitoring_cache = lambda: None
-        clear_analysis_cache = getattr(self.analysis_page, "clear_ai_cache", None)
-        if not callable(clear_analysis_cache):
-            clear_analysis_cache = lambda: None
+        def clear_analysis_cache():
+            callback = getattr(self.analysis_page, "clear_ai_cache", None)
+            if callable(callback):
+                callback()
+            if self.bottlenecks_page is not None:
+                self.bottlenecks_page.clear_advice()
 
         # settings page logic
         self.settings_page = SettingsPage(
@@ -264,14 +274,49 @@ class MainWindow(QMainWindow):
                     return
         super().changeEvent(event)
 
+    def install_bottlenecks_navigation(self, base_path):
+        """Extend the generated sidebar without losing it on UI regeneration."""
+        template = self.ui.analysis_button
+        button = QToolButton(self.ui.sidebar)
+        button.setObjectName("bottlenecks_button")
+        button.setText("  Bottlenecks")
+        button.setToolTip("Bottlenecks and upgrade advice")
+        button.setAccessibleName("Bottlenecks and upgrades")
+        button.setSizePolicy(template.sizePolicy())
+        button.setMaximumSize(template.maximumSize())
+        button.setFont(template.font())
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setIcon(QIcon(os.path.join(base_path, "icons", "bottlenecks-icon.svg")))
+        button.setIconSize(template.iconSize())
+        button.setToolButtonStyle(template.toolButtonStyle())
+        button.setCheckable(True)
+        button.setAutoRaise(True)
+        self.ui.sidebar_buttons.addButton(button)
+        self.ui.verticalLayout.insertWidget(self.ui.verticalLayout.indexOf(template) + 1, button)
+        self.ui.bottlenecks_button = button
+
+    def open_bottlenecks(self):
+        if self.bottlenecks_page is None:
+            from app.pages.bottlenecks_page import BottlenecksPage
+            self.bottlenecks_page = BottlenecksPage(self.analysis_page, self.monitoring_service, self.ui.stacked_widget)
+            self.ui.stacked_widget.addWidget(self.bottlenecks_page)
+            self.bottlenecks_page.back_requested.connect(lambda: self.show_page(self.ui.analysis_page, self.ui.analysis_button))
+            if hasattr(self.settings_page, "ai_panel"):
+                self.settings_page.ai_panel.configuration_changed.connect(self.bottlenecks_page.update_buttons)
+        self.show_page(self.bottlenecks_page, self.ui.bottlenecks_button)
+        if not self.analysis_page.series_loading:
+            self.analysis_page.refresh()
+
     def update_restart_is_safe(self):
+        if getattr(getattr(self, "bottlenecks_page", None), "busy", False):
+            return False
         if getattr(self.analysis_page, "ai_in_progress", False) or getattr(self.analysis_page, "series_loading", False):
             return False
         return not any(thread is not None and thread.isRunning() for thread in
                        (getattr(self.cleanup_page, "scan_thread", None), getattr(self.cleanup_page, "clean_thread", None)))
 
     def shutdown_workers(self):
-        for component in (getattr(self, "analysis_page", None), getattr(self, "cleanup_page", None), getattr(self, "settings_page", None), getattr(self, "monitoring_service", None)):
+        for component in (getattr(self, "bottlenecks_page", None), getattr(self, "analysis_page", None), getattr(self, "cleanup_page", None), getattr(self, "settings_page", None), getattr(self, "monitoring_service", None)):
             shutdown = getattr(component, "shutdown", None)
             if callable(shutdown):
                 shutdown()

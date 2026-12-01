@@ -1,6 +1,6 @@
 # SeeSyst
 
-Current version: **1.0.5**
+Current version: **1.0.6**
 
 SeeSyst is a desktop system monitoring and optimisation application for Windows, built with Python and PySide6 (PyQt).
 
@@ -60,6 +60,7 @@ It combines:
 - Weekly comparisons, storage growth, available memory, and VRAM pressure where measurements are available. Weekly comparisons are also included in exported reports and optional AI summaries.
 - **Apps in this analysis period** uses the selected time range and focus to show recorded top apps, peaks, averages while listed, and matches near high system CPU, memory, or CPU-temperature readings. These are time associations, not proof of a cause; process I/O does not identify which app filled storage. Older hardware history has no invented app attribution. App summaries are included in manual report exports and optional AI analysis, whose confirmation explicitly mentions app names.
 - Optional AI-assisted analysis using your own provider and API key; no AWS relay is required. AI reports use short **Main finding**, **Change**, **Next step**, and **Coverage** summary lines, followed by up to three evidence-based findings and three prioritised actions. Bold labels and numbered steps render in the page and exported reports; raw provider HTML, links, and images are never embedded. Cached reports receive the formatting too; run analysis again for the shorter wording.
+- **Bottlenecks & upgrades** opens a dedicated page from Analysis, sharing its selected historical period. It separates measured resource pressure, telemetry-backed upgrade advice, optional upgrade exploration, hardware/goals, and prices. See the details below.
 - Exportable analysis reports.
 
 ![Analysis page](images/analysis.png)
@@ -88,7 +89,7 @@ On first launch after upgrading, existing raw observations are streamed into hou
 
 Coverage and time-above-threshold values are **estimates based on the nominal three-second sampling interval**. They describe monitored observations, not the computer's behaviour while the app was stopped, paused, or offline. Percentiles use histograms with 1°C or one-percentage-point bins. High utilisation or temperature is a signal to investigate, not proof of thermal throttling or a particular application's behaviour. Confirmed process causation, thermal throttling, and per-drive latency are not currently measured.
 
-AI analysis remains optional. Configure **Settings > AI analysis** with Groq, OpenAI, Google Gemini, or a custom OpenAI-compatible service. Select a chat-capable model your account supports and enter your own API key. **Check key / load models** lists models without sending monitoring data. Save the settings, then use **Run AI Analysis** on the Analysis page.
+AI analysis remains optional. Configure **Settings > AI analysis** with Groq, OpenAI, Google Gemini, or a custom OpenAI-compatible service. Select a chat-capable model your account supports and enter your own API key. **Check key / load models** lists models without sending monitoring data. Save the settings, then use **Run AI Analysis** on the Analysis page. Fresh Groq configurations default to `openai/gpt-oss-120b`; saved model choices are preserved.
 
 Requests go directly to the selected provider's `/chat/completions` API after confirmation of the destination, model, and possible API charges. There is no SeeSyst Lambda dependency or 24-hour application cooldown. Provider rate limits and billing still apply. Chat-product subscriptions are separate from API credentials and usage.
 
@@ -97,6 +98,22 @@ Keys can be kept for the current session or remembered in separate Windows DPAPI
 Provider API formats: [Groq](https://console.groq.com/docs/openai), [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), and [Gemini compatibility](https://ai.google.dev/gemini-api/docs/openai). Model availability depends on the provider and your account; model IDs are editable rather than tied to SeeSyst releases.
 
 Derived telemetry and findings are sent only when you run AI analysis. Cached results are separated by provider, model, range, metric focus, and display unit; older observations are identified. Local findings and reports continue to work without an API key or internet connection.
+
+## Bottlenecks and upgrade advice
+
+Open **Bottlenecks** in the sidebar directly below **Analysis**, or choose **Bottlenecks & upgrades** within Analysis. Both entries use the same performance-chip icon. The dedicated page reuses Analysis's asynchronously loaded history; it does not rescan hardware or reload the page on every monitoring tick. The history period stays shared with Analysis. Advice remains a labelled snapshot when readings change, and results for a different provider, hardware profile, target, or selected period are discarded if those inputs change during a request.
+
+- **Measured pressure** shows CPU, GPU, RAM, VRAM, storage capacity and disk-activity signals, with observation coverage and practical checks. Repeated high temperatures call for cooling/power investigation first. New mergeable hourly counters preserve concurrent CPU-high/GPU-lower, GPU-high/CPU-lower and both-high observations. Older rollups without these counters remain explicitly unknown; no concurrent pattern is invented from independent averages. Existing history is not tagged to a hardware configuration and can predate an upgrade.
+- **Hardware & goals** detects CPU, GPUs, motherboard model, system model, reported memory modules/slots and drive models through read-only Windows queries in a worker. It collects no serials, unique product identifiers, user names or computer names. Detection runs when this page is first opened after monitoring consent, or when **Detect hardware** is selected; manual corrections survive subsequent detection. Device type, CPU socket, PSU details and clearance can be confirmed manually. Detection is not a compatibility certificate. Gaming is the default workload; country defaults to **Ireland**, currency to **EUR**, and budget/resolution/FPS targets are user-selected. Only goal preferences are remembered; hardware details, workload notes, price tokens and upgrade advice stay in memory for the session.
+- **Recommended upgrades** asks the configured AI provider whether the observed pressure and symptoms justify an upgrade. Keeping the current system is a valid result. Mark whether the history includes the workload you want to improve. **Explore upgrades** instead compares a requested GPU/CPU/RAM/storage change or suggests a shortlist for a specified goal. Gaming exploration requires resolution and native FPS/refresh targets. Neither mode runs automatically: review the snapshot-sharing checkbox, then choose its request button. The request includes hardware models, selected telemetry, bounded top-app summaries and goals. Optional user-checked price references can also be included. Provider charges and limits apply.
+- **Compatibility** includes deterministic checks for reviewed desktop candidates: a declared CPU socket mismatch requires a motherboard change, and a DDR-generation mismatch requires appropriate replacement memory. Matching sockets still need the exact board/revision/CPU-support list and BIOS. GPU checks flag a user-entered PSU rating below the manufacturer's reference requirement, while still requiring exact PSU/card/connector/clearance verification. Laptop desktop-CPU/GPU replacements are not treated as normal upgrade paths; RAM/SSD replaceability also requires the exact model's service manual.
+- **Prices & sources** provides country-specific shopping/eBay search links without an API account. Optional live listing searches use the public [eBay Browse API](https://developer.ebay.com/api-docs/buy/browse/resources/item_summary/methods/search) with the user's own application access token and [production access](https://developer.ebay.com/api-docs/buy/buy-requirements.html). The token is session-only and never sent to the AI. Only a part query and marketplace/delivery country go to eBay. Results are dated, show original currencies and known shipping, and clear when the query/country changes. These are item-price-sorted marketplace matches, not a whole-market best-price guarantee; exact model/condition, checkout stock, VAT/import fees, shipping and delivery restrictions still need checking. No currency conversion or complete bundle price is invented. A selected listing enters AI advice only after the user checks its exact model/condition and enables its use as a price reference.
+
+The manufacturer reference set is a small, **dated desktop candidate list**, not a live benchmark/availability feed or an exhaustive ranking. It is reviewed in `app/services/upgrade_catalog.py` and flags reviews older than 90 days. Sources are linked in the page: [NVIDIA GPU specifications](https://www.nvidia.com/en-us/geforce/graphics-cards/compare/), [AMD GPU specifications](https://www.amd.com/en/products/specifications/graphics.html), [AMD Ryzen platforms](https://www.amd.com/en/partner/articles/ryzen-9000-series-processors.html), and [Intel platform specifications](https://edc.intel.com/content/www/us/en/design/products/platforms/details/arrow-lake-s/core-ultra-200s-series-processors-datasheet-volume-1-of-2/006/package-support/). AI model knowledge alone is not represented as a current market check. Price API access is optional and requires a separate eBay account/token; the app ships no retailer credentials or purchase automation.
+
+CPU-versus-GPU balance depends on the game/app, settings, resolution and performance target. Aggregate load, temperature or component names cannot establish a universal bottleneck percentage, guaranteed FPS uplift or a bottleneck-free pairing. Frame times, per-core CPU saturation, confirmed throttling and power limits are not currently measured. High utilisation can be expected under load; compare representative workloads and exact part requirements before buying. [Intel's bottleneck guidance](https://www.intel.com/content/www/us/en/gaming/resources/what-is-bottlenecking-my-pc.html) explains why workload context matters.
+
+**Delete all data** clears the page's hardware details, advice, pending results and price token alongside monitoring history. Clearing cached AI reports also invalidates upgrade advice. Background jobs open no dialogs or browser windows; retailer/source/offer links open only on a user click. Automatic application updates wait for active upgrade/inventory/price requests to finish before restarting.
 
 ## GitHub updates
 
@@ -114,7 +131,7 @@ Source checkouts can check release information but cannot replace the Python int
 
 ### Publishing an update
 
-1. Set `__version__` in `app/version.py` to a new stable `X.Y.Z` version, for example `1.0.6`. Update the README's displayed version to match.
+1. Set `__version__` in `app/version.py` to a new stable `X.Y.Z` version, for example `1.0.7`. Update the README's displayed version to match.
 2. Commit and push the reviewed changes to **main**, or merge a pull request containing the version bump into **main**.
 3. The `Publish Windows release` workflow reads `__version__`, runs tests, builds `SeeSyst-windows-x64.exe`, and generates its `.sha256` file. It automatically creates the matching `vX.Y.Z` tag at the tested commit and publishes the Release after both assets have uploaded.
 
@@ -128,9 +145,9 @@ GitHub Actions must be enabled and the release job must be allowed to write repo
 
 After both stable Releases and their Windows assets have been published:
 
-1. Download `SeeSyst-windows-x64.exe` from an older published Release that includes the updater, for example **v1.0.4**, and run it.
+1. Download `SeeSyst-windows-x64.exe` from an older published Release that includes the updater, for example **v1.0.5**, and run it.
 2. Open **Settings > Application updates** and confirm the installed version matches that older Release.
-3. Select **Check now**. The app should offer the newer published stable version, for example **1.0.5** once that Release is published. A README edit or source commit by itself does not trigger an update.
+3. Select **Check now**. The app should offer the newer published stable version, for example **1.0.6** once that Release is published. A README edit or source commit by itself does not trigger an update.
 4. Select **Download update**, wait for verification, then choose **Restart now** in the prompt (or **Restart to apply** later). Older clients use **Install & restart** instead.
 5. After restarting, confirm the installed version matches the version offered. Checking again should report no newer stable release, provided another Release has not been published meanwhile.
 

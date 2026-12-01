@@ -1,6 +1,9 @@
+import pytest
 from PySide6.QtCore import QObject, Qt, Signal
 
 import app.main_window as main_window_mod
+
+pytestmark = pytest.mark.usefixtures("qapp")
 
 
 class DummyMonitoringService(QObject):
@@ -115,3 +118,39 @@ def test_sidebar_button_starts_toggle_animation(qtbot, monkeypatch):
 
     assert hasattr(window, "sidebar_animation")
     assert window.sidebar_animation.endValue().width() == expected_width
+
+
+def test_upgrade_page_is_created_once_and_busy_jobs_defer_restart(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QWidget
+    from app.pages import bottlenecks_page as upgrades
+    patch_main_window_dependencies(monkeypatch)
+    class Page(QWidget):
+        back_requested = Signal()
+        busy = False
+        def __init__(self, _analysis, _monitoring, parent):
+            super().__init__(parent)
+    monkeypatch.setattr(upgrades, "BottlenecksPage", Page)
+    window = main_window_mod.MainWindow()
+    qtbot.addWidget(window)
+    assert window.bottlenecks_page is None
+    navigation = window.ui.bottlenecks_button
+    assert not navigation.icon().isNull()
+    assert window.ui.verticalLayout.indexOf(navigation) == window.ui.verticalLayout.indexOf(window.ui.analysis_button) + 1
+    assert window.ui.verticalLayout.indexOf(navigation) < window.ui.verticalLayout.indexOf(window.ui.history_button)
+    window.analysis_page.series_loading = False
+    window.analysis_page.refresh = lambda: None
+    navigation.click()
+    created = window.bottlenecks_page
+    assert window.ui.stacked_widget.currentWidget() is created
+    assert navigation.isChecked()
+    assert not window.ui.analysis_button.isChecked()
+    window.open_bottlenecks()
+    assert window.bottlenecks_page is created
+    created.busy = True
+    assert not window.update_restart_is_safe()
+    created.busy = False
+    assert window.update_restart_is_safe()
+    created.back_requested.emit()
+    assert window.ui.stacked_widget.currentWidget() is window.ui.analysis_page
+    assert window.ui.analysis_button.isChecked()
+    assert not navigation.isChecked()

@@ -35,7 +35,10 @@ def test_peaks_counts_and_weighted_means_survive_chart_aggregation(store):
     assert series["statistics"]["sample_count"] == 101
     assert service.ai_payload(series, "Last 7 days", "All Metrics")["sample_count"] == 101
     assert service.measurement_rows(series)
-    plotted, _ = service.plot_points(service.range_points("7d"), "1y")
+    # Put both observations in one plot month even when today is month-end/start.
+    points = [{**row, "ts": datetime(2026, 1, 15) + timedelta(days=index)}
+              for index, row in enumerate(service.range_points("7d"))]
+    plotted, _ = service.plot_points(points, "1y")
     assert plotted[0]["ram_usage"] == pytest.approx(1100 / 101)
 
 
@@ -50,6 +53,18 @@ def test_retention_preserves_statistics_after_raw_observations_are_removed(store
     assert summary["metrics"]["cpu_temp"]["max"] == 97
     assert store.connection.execute("SELECT COUNT(*) FROM daily_stats").fetchone()[0] == 1
     assert db.has_saved_data()
+
+
+def test_paired_cpu_gpu_history_survives_raw_retention_and_does_not_invent_missing_pairs(store, monkeypatch):
+    monkeypatch.setattr(db, "RAW_RETENTION_DAYS", 7)
+    old = datetime.now() - timedelta(days=40)
+    store.save({"timestamp": old, "cpu": 95, "gpu": 20})
+    store.save({"timestamp": old + timedelta(seconds=3), "cpu": 20, "gpu": None})
+    store.maintain()
+    assert store.connection.execute("SELECT COUNT(*) FROM stats").fetchone()[0] == 0
+    stored = json.loads(store.connection.execute("SELECT summary FROM telemetry_rollups").fetchone()[0])
+    assert stored["sample_count"] == 2
+    assert stored["paired_load"] == {"count": 1, "cpu_busy_gpu_lower": 1, "gpu_busy_cpu_lower": 0, "both_busy": 0}
 
 
 def test_backfill_is_idempotent_and_retains_new_optional_measurements(store):

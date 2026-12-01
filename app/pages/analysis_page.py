@@ -77,6 +77,8 @@ class AIAnalysisWorker(QObject):
 
 
 class AnalysisPage(QObject):
+    bottlenecks_requested = Signal()
+    series_updated = Signal(dict)
     # defaults to not async for testing purposes since QTest doesnt handle threads well
     use_async_ai = False
 
@@ -307,6 +309,7 @@ class AnalysisPage(QObject):
             scrollbar.setValue(position)
         finally:
             contents.setUpdatesEnabled(True)
+        self.series_updated.emit(series)
 
     def _update_series_widgets(self, series):
         range_text, _metric_text, _unit = self.current_context

@@ -120,6 +120,13 @@ def test_model_check_is_a_get_without_telemetry(monkeypatch):
     assert captured[0].data is None
 
 
+def test_fresh_groq_default_uses_current_model_but_preserves_user_model_choices():
+    assert ai.load_config().model == "openai/gpt-oss-120b"
+    config = ai.AIConfig("groq", "user-chosen-model")
+    ai.save_config(config)
+    assert ai.load_config().model == "user-chosen-model"
+
+
 def test_missing_key_fails_before_network_and_redirects_are_refused(monkeypatch):
     monkeypatch.setattr(ai, "open_request", lambda *_: pytest.fail("network must not run"))
     with pytest.raises(ValueError, match="API key"):

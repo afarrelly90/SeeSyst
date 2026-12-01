@@ -39,6 +39,14 @@ def add_sample(summary, timestamp, values):
     summary["sample_count"] = summary.get("sample_count", 0) + 1
     summary["first_ts"] = min(summary.get("first_ts", timestamp), timestamp)
     summary["last_ts"] = max(summary.get("last_ts", timestamp), timestamp)
+    cpu, gpu = values.get("cpu_usage"), values.get("gpu_usage")
+    if numeric(cpu) and numeric(gpu) and 0 <= cpu <= 100 and 0 <= gpu <= 100:
+        paired = summary.setdefault("paired_load", {"count": 0, "cpu_busy_gpu_lower": 0,
+                                                   "gpu_busy_cpu_lower": 0, "both_busy": 0})
+        paired["count"] += 1
+        paired["cpu_busy_gpu_lower"] += int(cpu >= 90 and gpu < 70)
+        paired["gpu_busy_cpu_lower"] += int(gpu >= 95 and cpu < 70)
+        paired["both_busy"] += int(cpu >= 90 and gpu >= 95)
     metrics = summary.setdefault("metrics", {})
     for key, (_, unit, warning, _) in METRICS.items():
         value = values.get(key)
@@ -70,6 +78,10 @@ def merge_summaries(summaries):
         result["sample_count"] += summary["sample_count"]
         result["first_ts"] = min(result.get("first_ts", summary["first_ts"]), summary["first_ts"])
         result["last_ts"] = max(result.get("last_ts", summary["last_ts"]), summary["last_ts"])
+        if "paired_load" in summary:
+            paired = result.setdefault("paired_load", {})
+            for key, value in summary["paired_load"].items():
+                paired[key] = paired.get(key, 0) + value
         for key, item in summary.get("metrics", {}).items():
             if key not in result["metrics"]:
                 result["metrics"][key] = {**item, "histogram": dict(item.get("histogram", {}))}

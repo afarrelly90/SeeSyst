@@ -282,6 +282,9 @@ def install_analysis_controls(page):
     page.refresh_button = QPushButton("Refresh readings", actions)
     page.refresh_button.setAccessibleName("Refresh historical analysis")
     actions_layout.addWidget(page.refresh_button)
+    page.bottlenecks_button = QPushButton("Bottlenecks && upgrades", actions)
+    page.bottlenecks_button.clicked.connect(page.bottlenecks_requested)
+    actions_layout.addWidget(page.bottlenecks_button)
     page.ai_settings_button = QPushButton("AI settings", actions)
     def show_settings():
         ui.stacked_widget.setCurrentWidget(ui.settings_page)
