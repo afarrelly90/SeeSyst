@@ -31,6 +31,23 @@ def get_instance_lock():
     return None
 
 def main():
+    if "--check-sensors" in sys.argv:
+        # Packaged-build check: the bundled sensor library and its dependencies load.
+        from pathlib import Path
+        import json
+        from app.services import system_service
+        index = sys.argv.index("--check-sensors")
+        try:
+            system_service.initialize_hardware()
+            result = {"backend": system_service.monitoring_backend_available,
+                      "sensors": len(system_service.get_sensors()),
+                      "access": system_service.sensor_access_status()}
+            system_service.close_hardware()
+            code = 0 if result["backend"] else 1
+        except Exception as exc:
+            result, code = {"error_type": type(exc).__name__, "error": str(exc)}, 1
+        Path(sys.argv[index + 1]).write_text(json.dumps(result), encoding="utf-8")
+        return code
     if "--check-update-components" in sys.argv:
         from pathlib import Path
         import json

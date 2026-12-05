@@ -71,3 +71,4 @@ video/
 
 # Local test and review artifacts
 .tmp/
+pytest-report.xml

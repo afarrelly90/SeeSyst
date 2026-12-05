@@ -1,4 +1,4 @@
-# app/services/system_stats.py
+# app/services/system_service.py
 # service to get system statistics using LibreHardwareMonitor and psutil
 # credit to https://github.com/LibreHardwareMonitor/LibreHardwareMonitor for system info
 import os
@@ -15,6 +15,59 @@ Computer = HardwareType = SensorType = computer = None
 _backend_initialized = False
 
 
+LIB_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib"))
+LHM_VERSION = "0.9.6"
+# Sensor lists are re-read from .NET only occasionally; values are read every sample.
+SENSOR_LAYOUT_REFRESH = 100
+_assembly_resolver = None
+_sensor_layout = None
+_layout_age = 0
+
+
+class HardwareInfo:
+    """Python-side copy of a LibreHardwareMonitor hardware node."""
+    __slots__ = ("HardwareType", "Name")
+
+    def __init__(self, hardware_type, name):
+        self.HardwareType = hardware_type
+        self.Name = name
+
+
+class SensorReading:
+    """Python-side copy of one sensor so helpers never cross into .NET."""
+    __slots__ = ("SensorType", "Name", "Value")
+
+    def __init__(self, sensor_type, name, value):
+        self.SensorType = sensor_type
+        self.Name = name
+        self.Value = value
+
+
+def _install_assembly_resolver(clr_module):
+    """Load LibreHardwareMonitor's dependencies from app/lib by simple name.
+
+    Python hosts .NET Framework without an app.config, so there are no binding
+    redirects. Resolving by name avoids version-mismatch load failures between
+    the NuGet dependency set (System.Memory, BlackSharp.Core, HidSharp...).
+    """
+    global _assembly_resolver
+    if _assembly_resolver is not None:
+        return
+    clr_module.AddReference("System")
+    from System import AppDomain, ResolveEventHandler
+    from System.Reflection import Assembly, AssemblyName
+
+    def resolve(_sender, args):
+        try:
+            path = os.path.join(LIB_DIR, AssemblyName(args.Name).Name + ".dll")
+            return Assembly.LoadFrom(path) if os.path.exists(path) else None
+        except Exception:
+            return None
+
+    _assembly_resolver = ResolveEventHandler(resolve)
+    AppDomain.CurrentDomain.AssemblyResolve += _assembly_resolver
+
+
 def initialize_hardware():
     global _backend_initialized, computer, Computer, HardwareType, SensorType
     global monitoring_backend_available, gpu_nvml_available, pynvml
@@ -29,17 +82,26 @@ def initialize_hardware():
     except Exception:
         gpu_nvml_available = False
     try:
+        # Remove driver leftovers from SeeSyst <= 1.0.7 (WinRing0) before opening
+        # the new backend. Never fatal.
+        from app.services import sensor_access
+        sensor_access.cleanup_legacy_winring0()
+    except Exception:
+        pass
+    try:
         import clr
-        dll_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "lib", "LibreHardwareMonitorLib.dll"))
-        clr.AddReference(dll_path)
+        _install_assembly_resolver(clr)
+        clr.AddReference(os.path.join(LIB_DIR, "LibreHardwareMonitorLib.dll"))
         from LibreHardwareMonitor.Hardware import Computer as LhmComputer, HardwareType as LhmHardwareType, SensorType as LhmSensorType
         Computer, HardwareType, SensorType = LhmComputer, LhmHardwareType, LhmSensorType
         computer = Computer()
         computer.IsCpuEnabled = True
         computer.IsGpuEnabled = True
-        computer.IsMemoryEnabled = True
         computer.IsMotherboardEnabled = True
-        computer.IsStorageEnabled = True
+        # Memory and storage come from psutil. Skipping LHM's DIMM/SMBus and
+        # SMART polling avoids the most expensive per-sample hardware reads.
+        computer.IsMemoryEnabled = False
+        computer.IsStorageEnabled = False
         computer.Open()
         monitoring_backend_available = True
     except Exception:
@@ -47,7 +109,7 @@ def initialize_hardware():
 
 
 def close_hardware():
-    global computer, _backend_initialized, monitoring_backend_available, gpu_nvml_available
+    global computer, _backend_initialized, monitoring_backend_available, gpu_nvml_available, _sensor_layout
     if computer is not None:
         computer.Close()
         computer = None
@@ -55,6 +117,13 @@ def close_hardware():
         pynvml.nvmlShutdown()
     monitoring_backend_available = gpu_nvml_available = False
     _backend_initialized = False
+    _sensor_layout = None
+
+
+def sensor_access_status():
+    """How much hardware detail is available, and what would unlock more."""
+    from app.services import sensor_access
+    return sensor_access.status(monitoring_backend_available)
 
 
 # helpers
@@ -66,19 +135,48 @@ def update_hardware():
         for sub in hw.SubHardware:
             sub.Update()
 
+
+def _read_layout():
+    layout = []
+    for hw in computer.Hardware:
+        info = HardwareInfo(hw.HardwareType, hw.Name)
+        for s in hw.Sensors:
+            layout.append((info, s, s.SensorType, s.Name))
+        for sub in hw.SubHardware:
+            # Sub-hardware (e.g. Super I/O fans) is reported under its own type.
+            sub_info = HardwareInfo(sub.HardwareType, sub.Name)
+            for s in sub.Sensors:
+                layout.append((sub_info, s, s.SensorType, s.Name))
+    return layout
+
+
 def get_sensors():
+    """One pass over .NET: refresh hardware, then copy each sensor value once."""
+    global _sensor_layout, _layout_age
     initialize_hardware()
     if computer is None:
         return []
     update_hardware()
-    sensors = []
-    for hw in computer.Hardware:
-        for s in hw.Sensors:
-            sensors.append((hw, s))
-        for sub in hw.SubHardware:
-            for s in sub.Sensors:
-                sensors.append((sub, s))
-    return sensors
+    if _sensor_layout is None or _layout_age >= SENSOR_LAYOUT_REFRESH:
+        _sensor_layout = _read_layout()
+        _layout_age = 0
+    _layout_age += 1
+    return [(info, SensorReading(sensor_type, name, s.Value)) for info, s, sensor_type, name in _sensor_layout]
+
+
+def group_sensors(sensors):
+    """Split the sensor list once so each metric helper scans only what it needs."""
+    cpu, gpu, fans = [], [], []
+    gpu_types = (HardwareType.GpuNvidia, HardwareType.GpuAmd, getattr(HardwareType, "GpuIntel", None))
+    for item in sensors:
+        hw, s = item
+        if hw.HardwareType == HardwareType.Cpu:
+            cpu.append(item)
+        elif hw.HardwareType in gpu_types:
+            gpu.append(item)
+        if s.SensorType == SensorType.Fan:
+            fans.append(item)
+    return cpu, gpu, fans
 
 def is_valid_value(value, allow_zero=True):
     if value is None or not isinstance(value, (int, float)):
@@ -150,10 +248,27 @@ def get_disk_io(io_stats, previous_snapshot, now_ts):
         "disk_active_time": active_time,
     }, current
 
-# cpu helpers
-def get_cpu_name():
+_name_cache = {}
+
+
+def _cached_name(kind, finder):
+    """Hardware names never change while the backend is open; read them once."""
     if computer is None:
         return None
+    key = (id(computer), kind)
+    if key not in _name_cache:
+        if len(_name_cache) > 8:
+            _name_cache.clear()
+        _name_cache[key] = finder()
+    return _name_cache[key]
+
+
+# cpu helpers
+def get_cpu_name():
+    return _cached_name("cpu", _find_cpu_name)
+
+
+def _find_cpu_name():
     for hw in computer.Hardware:
         if hw.HardwareType == HardwareType.Cpu:
             return hw.Name
@@ -172,6 +287,9 @@ def get_cpu_temp(sensors):
             value = s.Value
 
             if not is_valid_value(value, allow_zero=False):
+                continue
+            # "Distance to TjMax" is headroom, not a temperature.
+            if "distance" in name or "tjmax" in name:
                 continue
 
             if "core average" in name:
@@ -267,8 +385,10 @@ def get_cpu_fan_max_rpm(sensors):
 
 # gpu helpers
 def get_gpu_name():
-    if computer is None:
-        return None
+    return _cached_name("gpu", _find_gpu_name)
+
+
+def _find_gpu_name():
     for hw in computer.Hardware:
         if hw.HardwareType in (HardwareType.GpuNvidia, HardwareType.GpuAmd):
             return hw.Name
@@ -276,8 +396,10 @@ def get_gpu_name():
 
 
 def get_motherboard_name():
-    if computer is None:
-        return None
+    return _cached_name("motherboard", _find_motherboard_name)
+
+
+def _find_motherboard_name():
     for hw in computer.Hardware:
         if hw.HardwareType == HardwareType.Motherboard:
             return hw.Name
@@ -371,6 +493,82 @@ def get_gpu_fan_max_rpm(sensors):
                     max_rpm = s.Value
     return max_rpm if max_rpm else 5000  # fallback to 5000 RPM as default max
 
+
+# measurements added in 1.0.8: busiest core, power, thermal headroom, GPU limits
+NVML_POWER_LIMIT_REASONS = 0x4 | 0x80        # SW power cap, HW power brake
+NVML_THERMAL_LIMIT_REASONS = 0x8 | 0x20 | 0x40  # HW slowdown, SW/HW thermal slowdown
+
+
+def get_cpu_core_max():
+    """Load of the busiest logical CPU; shows single-thread limits total load hides."""
+    try:
+        loads = psutil.cpu_percent(interval=0, percpu=True)
+    except Exception:
+        return None
+    loads = [value for value in loads or [] if is_valid_value(value)]
+    return max(loads) if loads else None
+
+
+def get_cpu_power(sensors):
+    package = None
+    for hw, s in sensors:
+        if hw.HardwareType != HardwareType.Cpu or s.SensorType != SensorType.Power:
+            continue
+        if not is_valid_value(s.Value, allow_zero=False):
+            continue
+        name = s.Name.lower()
+        if "package" in name:
+            return s.Value
+        if package is None and ("cpu" in name or "core" in name):
+            package = s.Value
+    return package
+
+
+def get_cpu_tjmax_distance(sensors):
+    """Smallest 'distance to TjMax' (Intel); degrees left before thermal throttling."""
+    distances = [s.Value for hw, s in sensors
+                 if hw.HardwareType == HardwareType.Cpu and s.SensorType == SensorType.Temperature
+                 and "distance" in s.Name.lower() and is_valid_value(s.Value, allow_zero=True)]
+    return min(distances) if distances else None
+
+
+def get_gpu_power(sensors):
+    fallback = None
+    for hw, s in sensors:
+        if hw.HardwareType not in (HardwareType.GpuNvidia, HardwareType.GpuAmd):
+            continue
+        if s.SensorType != SensorType.Power or not is_valid_value(s.Value, allow_zero=False):
+            continue
+        name = s.Name.lower()
+        if "package" in name or "board" in name or name in ("gpu power", "gpu"):
+            return s.Value
+        if fallback is None:
+            fallback = s.Value
+    if fallback is not None:
+        return fallback
+    if not gpu_nvml_available:
+        return None
+    try:
+        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+        return pynvml.nvmlDeviceGetPowerUsage(handle) / 1000.0
+    except Exception:
+        return None
+
+
+def get_gpu_limits_nvml():
+    """NVIDIA clock-limit reasons as 0/1 flags: (power_limited, thermal_limited)."""
+    if not gpu_nvml_available:
+        return None, None
+    try:
+        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+        reader = (getattr(pynvml, "nvmlDeviceGetCurrentClocksEventReasons", None)
+                  or getattr(pynvml, "nvmlDeviceGetCurrentClocksThrottleReasons"))
+        reasons = int(reader(handle))
+    except Exception:
+        return None, None
+    return int(bool(reasons & NVML_POWER_LIMIT_REASONS)), int(bool(reasons & NVML_THERMAL_LIMIT_REASONS))
+
+
 # main function
 def get_system_stats(previousdisk_io_snapshot=None):
     sensors = get_sensors()
@@ -388,25 +586,31 @@ def get_system_stats(previousdisk_io_snapshot=None):
 
     cpu_name = get_cpu_name()
     motherboard_name = get_motherboard_name()
-    cpu_temp = get_cpu_temp(sensors)
-    cpu_fan = get_cpu_fan_rpm(sensors)
-    cpu_clock = get_cpu_clock_speed(sensors)
-    cpu_max_clock = get_cpu_max_clock(sensors)
-    cpu_fan_max = get_cpu_fan_max_rpm(sensors)
+    cpu_sensors, gpu_sensors, fan_sensors = group_sensors(sensors) if sensors else ([], [], [])
+    cpu_temp = get_cpu_temp(cpu_sensors)
+    cpu_fan = get_cpu_fan_rpm(fan_sensors)
+    cpu_clock = get_cpu_clock_speed(cpu_sensors)
+    cpu_max_clock = get_cpu_max_clock(cpu_sensors)
+    cpu_fan_max = get_cpu_fan_max_rpm(fan_sensors)
     cpu_freq = psutil.cpu_freq()
     if cpu_clock is None and cpu_freq and cpu_freq.current:
         cpu_clock = cpu_freq.current
     if cpu_max_clock is None and cpu_freq and cpu_freq.max:
         cpu_max_clock = cpu_freq.max
+    cpu_core_max = get_cpu_core_max()
+    cpu_power = get_cpu_power(cpu_sensors)
+    cpu_tjmax_distance = get_cpu_tjmax_distance(cpu_sensors)
 
     gpu_name = get_gpu_name()
-    gpu_load, gpu_temp = get_gpu_stats(sensors)
-    gpu_memory_usage = get_gpu_memory_usage(sensors)
-    gpu_clock = get_gpu_clock_speed(sensors)
-    gpu_max_clock = get_gpu_max_clock(sensors)
-    gpu_fan_max = get_gpu_fan_max_rpm(sensors)
+    gpu_load, gpu_temp = get_gpu_stats(gpu_sensors)
+    gpu_memory_usage = get_gpu_memory_usage(gpu_sensors)
+    gpu_clock = get_gpu_clock_speed(gpu_sensors)
+    gpu_max_clock = get_gpu_max_clock(gpu_sensors)
+    gpu_fan_max = get_gpu_fan_max_rpm(gpu_sensors)
+    gpu_power = get_gpu_power(gpu_sensors)
+    gpu_power_limited, gpu_thermal_limited = get_gpu_limits_nvml()
 
-    gpu_fan = get_gpu_fan_lhm(sensors)
+    gpu_fan = get_gpu_fan_lhm(gpu_sensors)
     gpu_fan_percent = get_gpu_fan_nvml() if gpu_fan is None else None
 
     def round_1_decimal(value):
@@ -418,6 +622,12 @@ def get_system_stats(previousdisk_io_snapshot=None):
         "cpu_name": cpu_name,
         "motherboard_name": motherboard_name,
         "cpu": round_1_decimal(psutil.cpu_percent(interval=0)),
+        "cpu_core_max": round_1_decimal(cpu_core_max),
+        "cpu_power": round_1_decimal(cpu_power),
+        "cpu_tjmax_distance": round_1_decimal(cpu_tjmax_distance),
+        "gpu_power": round_1_decimal(gpu_power),
+        "gpu_power_limited": gpu_power_limited,
+        "gpu_thermal_limited": gpu_thermal_limited,
         "cpu_temp": round_1_decimal(cpu_temp),
         "cpu_clock": round_1_decimal(cpu_clock),
         "cpu_max_clock": round_1_decimal(cpu_max_clock),

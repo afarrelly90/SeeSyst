@@ -8,6 +8,10 @@ from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from app.services.telemetry_store import TelemetryStore
 from app.services import system_service
 from app.services import process_resources
+from app.services import game_sessions
+
+# Commit raw rows and the hourly summary together every N samples (30 s at 3 s).
+DB_BATCH_SAMPLES = 10
 
 logger = logging.getLogger(__name__)
 
@@ -31,11 +35,12 @@ class MonitoringWorker(QObject):
         self.process_sampler = process_resources.ProcessSampler()
         self.resource_due = 0
         self.resource_window = {}
+        self.sessions = game_sessions.SessionTracker()
 
     @Slot()
     def initialize(self):
         try:
-            self.store = TelemetryStore()
+            self.store = TelemetryStore(batch_size=DB_BATCH_SAMPLES)
             self.store.initialize()
             self.store.maintain()
             rows = self.store.connection.execute(
@@ -62,6 +67,8 @@ class MonitoringWorker(QObject):
             self.collect()
         else:
             self.timer.stop()
+            self._end_session()
+            self._flush_store()
             self.snapshot = None
             self.process_sampler.reset()
             self.resource_due = 0
@@ -84,7 +91,11 @@ class MonitoringWorker(QObject):
             stats = system_service.get_system_stats(self.snapshot)
             self.snapshot = stats.pop("disk_io_snapshot", self.snapshot)
             stats["timestamp"] = datetime.now()
+            stats.update(game_sessions.foreground_app(stats.get("gpu")))
             self.store.save(stats)
+            finished = self.sessions.observe(int(stats["timestamp"].timestamp()), stats)
+            if finished:
+                self._save_session(finished)
             self.collected.emit(stats)
             if self.resources_enabled:
                 for key in ("cpu", "ram", "cpu_temp", "disk_active_time"):
@@ -94,6 +105,8 @@ class MonitoringWorker(QObject):
             if self.resources_enabled and time.monotonic() >= self.resource_due:
                 self.resource_due = time.monotonic() + process_resources.INTERVAL
                 try:
+                    # save_snapshot commits/rolls back the shared connection.
+                    self.store.flush()
                     resources = self.process_sampler.collect()
                     process_resources.save_snapshot(self.store.connection, resources, self.resource_window)
                     self.resources_collected.emit(resources)
@@ -109,11 +122,34 @@ class MonitoringWorker(QObject):
             logger.exception("Monitoring collection failed")
             self.failed.emit(str(exc))
 
+    def _save_session(self, session):
+        try:
+            self.store.flush()
+            game_sessions.save_session(self.store.connection, session)
+            self.store.connection.commit()
+        except Exception:
+            logger.exception("Could not save game session")
+            self.store.connection.rollback()
+
+    def _end_session(self):
+        finished = self.sessions.finish()
+        if finished and self.store is not None:
+            self._save_session(finished)
+
+    def _flush_store(self):
+        if self.store is None:
+            return
+        try:
+            self.store.flush()
+        except Exception:
+            logger.exception("Could not write monitoring samples")
+
     @Slot()
     def clear(self):
         try:
             if self.store is None:
                 raise RuntimeError("Monitoring storage is not ready yet. Please try again shortly.")
+            self.sessions.reset()
             self.store.clear()
             self.snapshot = None
             self.process_sampler.reset()
@@ -129,6 +165,7 @@ class MonitoringWorker(QObject):
         if self.timer is not None:
             self.timer.stop()
         try:
+            self._end_session()
             if self.store is not None:
                 self.store.close()
             system_service.close_hardware()

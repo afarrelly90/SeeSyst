@@ -3,6 +3,8 @@
 PyInstaller spec file for SeeSyst application
 """
 
+import glob
+
 from PyInstaller.utils.hooks import collect_all
 
 np_datas, np_binaries, np_hidden = collect_all('numpy')
@@ -11,9 +13,8 @@ pg_datas, pg_binaries, pg_hidden = collect_all('pyqtgraph')
 a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=[
-        ('app/lib/LibreHardwareMonitorLib.dll', 'app/lib'),
-    ] + np_binaries + pg_binaries,
+    # LibreHardwareMonitorLib 0.9.6 (PawnIO, no WinRing0) and its .NET Framework dependencies.
+    binaries=[(path, 'app/lib') for path in sorted(glob.glob('app/lib/*.dll'))] + np_binaries + pg_binaries,
     datas=[
         ('app/themes', 'app/themes'),
         ('icons', 'icons'),
