@@ -201,9 +201,29 @@ QWidget#dash_page QPushButton {
 /* Card Frames */
 QFrame[card="true"],
 QFrame[card="True"],
-QFrame[card="card"] {
+QFrame[card="card"],
+QFrame#history_card,
+QFrame#total_cleanups,
+QFrame#total_alerts,
+QFrame#total_space_freed {
     border: .0625em solid @border;
     border-radius: .625em;
+}
+
+/* Group boxes (app tables on Monitoring and Analysis) match the card style. */
+QGroupBox {
+    border: 1px solid @border;
+    border-radius: 9px;
+    margin-top: 1.4em;
+    padding: 10px 8px 8px 8px;
+    font-weight: 600;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 4px;
+    padding: 0 4px;
 }
 
 /* Dashboard List Widgets */
@@ -344,11 +364,22 @@ QProgressBar::chunk {
 
 /* Table View */
 QTableView {
-    background-color: @panel;
+    background-color: @bg;
     color: @text;
-    gridline-color: @border;
+    gridline-color: @secondary;
     selection-background-color: @primary;
-    selection-color: @bg;
+    selection-color: #ffffff;
+    border: 1px solid @border;
+    border-radius: 6px;
+}
+
+QHeaderView::section {
+    background-color: @secondary;
+    color: @text;
+    border: none;
+    border-bottom: 1px solid @border;
+    padding: 5px 6px;
+    font-weight: 600;
 }
 
 QTableView::item {

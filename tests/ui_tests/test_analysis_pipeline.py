@@ -288,3 +288,33 @@ def test_chart_palette_changes_with_the_theme_without_refreshing_data(analysis_p
                                    for plot in page.plots.values()), timeout=3000)
     assert page.series_generation == generation
     QApplication.instance().setStyleSheet("")
+
+
+def test_weekly_headline_names_only_readings_that_moved():
+    from app.pages.analysis_widgets import weekly_headline
+    rows = [dict(label="Memory used", delta=4.0, change_text="+4.0 points · more used"),
+            dict(label="CPU load", delta=0.2, change_text="+0.2 points · about the same"),
+            dict(label="GPU temperature", delta=-2.5, change_text="-2.5 °C · cooler")]
+    assert weekly_headline(rows) == "Memory used rose 4.0 points and GPU temperature fell 2.5 °C. Everything else is about the same."
+    assert weekly_headline([dict(label="CPU load", delta=0.1, change_text="x")]) == "Everything is about the same as the week before."
+    assert weekly_headline([dict(label="CPU load", delta=None, change_text="No earlier readings")]).startswith("Not enough history")
+
+
+def test_verdict_leads_with_the_top_concern_and_lists_the_rest_once(qtbot):
+    from app.pages.analysis_widgets import AnalysisOverview
+    overview = AnalysisOverview()
+    qtbot.addWidget(overview)
+    findings = [dict(title="Memory pressure signal", evidence="High memory.", action="Close apps.", severity="warning", confidence="Good"),
+                dict(title="Storage capacity pressure", evidence="Disk full.", action="Clean up.", severity="critical", confidence="Good"),
+                dict(title="Free storage", evidence="10 GiB free.", action="Review.", severity="info", confidence="Good")]
+    series = {"statistics": {"sample_count": 5000}, "coverage": .5, "observed_seconds": 36000}
+    overview.update_findings(series, findings)
+    assert overview.headline.text() == "Memory usage was often high"
+    assert overview.next_step.text() == "Next step: Close apps."
+    assert not overview.finding_cards[0].isHidden()
+    assert overview.finding_cards[0].title.text() == "Storage is getting full"
+    assert overview.finding_cards[1].isHidden()
+    assert overview.other_notes.toggle.text() == "Other notes (1)"
+    overview.update_findings(series, findings[2:])
+    assert overview.headline.text() == "Your PC looks healthy for this period"
+    assert overview.finding_cards[0].isHidden()

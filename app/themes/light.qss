@@ -1,6 +1,6 @@
 /* Light Theme Variables */
 @bg=#f3f3f3;
-@panel=#c3c3c3;
+@panel=#e4e6ea;
 @text=#0e0e0e;
 @mutedtext=#4d4d4d;
 @primary=#3c93c5;
