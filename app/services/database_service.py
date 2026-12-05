@@ -213,6 +213,8 @@ def init_db(connection=None):
         conn.execute("CREATE TABLE IF NOT EXISTS telemetry_metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
         from app.services.process_resources import initialize_history
         initialize_history(conn)
+        from app.services import game_sessions
+        game_sessions.initialize_history(conn)
         conn.commit()
     finally:
         if connection is None:
@@ -367,6 +369,7 @@ def finalize_old_stats(connection=None):
         conn.execute("DELETE FROM cleanup_history WHERE timestamp < ?", (cleanup_alert_cutoff,))
         conn.execute("DELETE FROM alert_history WHERE timestamp < ?", (cleanup_alert_cutoff,))
         conn.execute("DELETE FROM analysis_report_history WHERE timestamp < ?", (cleanup_alert_cutoff,))
+        conn.execute("DELETE FROM game_sessions WHERE start_ts < ?", (int((now - timedelta(days=RETENTION_DAYS)).timestamp()),))
         conn.commit()
     finally:
         if connection is None:
@@ -560,6 +563,7 @@ def clear_all_data(connection=None):
         conn.execute("DELETE FROM process_resource_hourly")
         conn.execute("DELETE FROM process_resource_coverage")
         conn.execute("DELETE FROM telemetry_metadata")
+        conn.execute("DELETE FROM game_sessions")
         conn.execute("DELETE FROM stats")
         conn.execute("DELETE FROM daily_stats")
         conn.execute("DELETE FROM cleanup_history")

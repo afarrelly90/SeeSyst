@@ -178,3 +178,32 @@ def test_weekly_comparison_uses_retained_rollups_after_last_weeks_raw_data_is_tr
     assert memory["previous"] == 40
     assert memory["delta"] == 20
     assert "+20.0 points" in memory["change_text"]
+
+
+def test_batched_store_commits_rows_and_summary_together(store, monkeypatch, tmp_path):
+    batched = TelemetryStore(store.connection, batch_size=3)
+    other = sqlite3.connect(tmp_path / "integration.sqlite")
+    now = datetime.now().replace(minute=10, second=0, microsecond=0)
+    batched.save({"timestamp": now, "cpu": 10, "cpu_core_max": 99, "gpu": 20, "game_active": 1})
+    batched.save({"timestamp": now + timedelta(seconds=3), "cpu": 20})
+    assert other.execute("SELECT COUNT(*) FROM stats").fetchone()[0] == 0  # not committed yet
+    batched.save({"timestamp": now + timedelta(seconds=6), "cpu": 30})
+    assert other.execute("SELECT COUNT(*) FROM stats").fetchone()[0] == 3
+    summary = json.loads(other.execute("SELECT summary FROM telemetry_rollups").fetchone()[0])
+    assert summary["sample_count"] == 3 and summary["game"]["sample_count"] == 1
+    assert summary["paired_load"]["core_busy_gpu_lower"] == 1
+    batched.save({"timestamp": now + timedelta(hours=1), "cpu": 40})  # new hour: pending batch is flushed
+    batched.close()
+    assert other.execute("SELECT COUNT(*) FROM telemetry_rollups").fetchone()[0] == 2
+    assert other.execute("SELECT value FROM telemetry_metadata").fetchone()[0] == "4"
+    other.close()
+
+
+def test_batched_store_failure_discards_the_whole_batch(store, monkeypatch):
+    batched = TelemetryStore(store.connection, batch_size=2)
+    batched.save({"timestamp": datetime.now(), "cpu": 10})
+    monkeypatch.setattr(batched, "_write_bucket", lambda *_: (_ for _ in ()).throw(RuntimeError("disk full")))
+    with pytest.raises(RuntimeError):
+        batched.save({"timestamp": datetime.now(), "cpu": 20})
+    assert store.connection.execute("SELECT COUNT(*) FROM stats").fetchone()[0] == 0
+    assert batched._summary is None and batched._pending == 0

@@ -168,7 +168,7 @@ def test_worker_samples_apps_at_lower_frequency_and_matches_high_readings_betwee
     monkeypatch.setattr(module.system_service, "get_system_stats", lambda _snapshot: {"cpu": current_cpu[0]})
     worker = MonitoringWorker(running=True)
     hardware, sampled = [], []
-    worker.store = SimpleNamespace(connection=connection, save=hardware.append)
+    worker.store = SimpleNamespace(connection=connection, save=hardware.append, flush=lambda: None)
     worker.last_maintenance = datetime.now().date()
     def collect():
         sampled.append(True)

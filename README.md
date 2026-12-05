@@ -111,7 +111,7 @@ Open **Bottlenecks** in the sidebar directly below **Analysis**, or choose **Bot
 
 The manufacturer reference set is a small, **dated desktop candidate list**, not a live benchmark/availability feed or an exhaustive ranking. It is reviewed in `app/services/upgrade_catalog.py` and flags reviews older than 90 days. Sources are linked in the page: [NVIDIA GPU specifications](https://www.nvidia.com/en-us/geforce/graphics-cards/compare/), [AMD GPU specifications](https://www.amd.com/en/products/specifications/graphics.html), [AMD Ryzen platforms](https://www.amd.com/en/partner/articles/ryzen-9000-series-processors.html), and [Intel platform specifications](https://edc.intel.com/content/www/us/en/design/products/platforms/details/arrow-lake-s/core-ultra-200s-series-processors-datasheet-volume-1-of-2/006/package-support/). AI model knowledge alone is not represented as a current market check. Price API access is optional and requires a separate eBay account/token; the app ships no retailer credentials or purchase automation.
 
-CPU-versus-GPU balance depends on the game/app, settings, resolution and performance target. Aggregate load, temperature or component names cannot establish a universal bottleneck percentage, guaranteed FPS uplift or a bottleneck-free pairing. Frame times, per-core CPU saturation, confirmed throttling and power limits are not currently measured. High utilisation can be expected under load; compare representative workloads and exact part requirements before buying. [Intel's bottleneck guidance](https://www.intel.com/content/www/us/en/gaming/resources/what-is-bottlenecking-my-pc.html) explains why workload context matters.
+CPU-versus-GPU balance depends on the game/app, settings, resolution and performance target. Aggregate load, temperature or component names cannot establish a universal bottleneck percentage, guaranteed FPS uplift or a bottleneck-free pairing. Frame times are not measured. Since 1.0.8 SeeSyst records the busiest CPU core, CPU/GPU power, NVIDIA power and thermal clock limits, and which game was in the foreground, so game-only load patterns can be compared. High utilisation can be expected under load; compare representative workloads and exact part requirements before buying. [Intel's bottleneck guidance](https://www.intel.com/content/www/us/en/gaming/resources/what-is-bottlenecking-my-pc.html) explains why workload context matters.
 
 **Delete all data** clears the page's hardware details, advice, pending results and price token alongside monitoring history. Clearing cached AI reports also invalidates upgrade advice. Background jobs open no dialogs or browser windows; retailer/source/offer links open only on a user click. Automatic application updates wait for active upgrade/inventory/price requests to finish before restarting.
 
@@ -169,7 +169,10 @@ Run `python -m pytest --cov=app --cov-report=term-missing --cov-fail-under=80`. 
 ## Requirements
 - Windows OS (cleanup targets and DPAPI integration are Windows-centric).
 - Python 3.11+ recommended.
-- LibreHardwareMonitor DLL included at app/lib/LibreHardwareMonitorLib.dll.
+- LibreHardwareMonitorLib 0.9.6 and its dependencies are bundled in `app/lib` (see `app/lib/README.md`). Install runtime packages with `pip install -r requirements.txt`, or `requirements-dev.txt` for tests and builds.
+
+## Hardware sensors and PawnIO
+Since 1.0.8 SeeSyst no longer ships the WinRing0 driver that Microsoft Defender flags (`VulnerableDriver:WinNT/Winring0`). The bundled LibreHardwareMonitor uses [PawnIO](https://pawnio.eu/), a signed driver you install once (`winget install namazso.PawnIO`), for CPU temperature, CPU clocks and power, and motherboard fan readings. Without PawnIO, CPU/memory/disk load and GPU readings still work. On first start, SeeSyst removes WinRing0 leftovers that older SeeSyst versions left behind (only its own service entry and extracted driver copies in `%TEMP%`).
 
 ## Credits
 - LibreHardwareMonitor: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor

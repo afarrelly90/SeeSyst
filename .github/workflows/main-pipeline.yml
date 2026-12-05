@@ -24,7 +24,13 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements.txt
+        pip install -r requirements-dev.txt
+
+    - name: Check sensor library loads from source
+      timeout-minutes: 5
+      shell: pwsh
+      run: |
+        python -c "from app.services import system_service as s; s.initialize_hardware(); import json; print(json.dumps({'backend': s.monitoring_backend_available, 'sensors': len(s.get_sensors()), 'access': s.sensor_access_status()})); assert s.monitoring_backend_available, 'LibreHardwareMonitor did not load'"
 
     - name: Run tests with coverage
       env:
@@ -72,10 +78,19 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements.txt
+        pip install -r requirements-dev.txt
 
     - name: Build executable with PyInstaller
       run: pyinstaller SeeSyst.spec
+
+    - name: Check bundled sensor library loads in the packaged build
+      timeout-minutes: 5
+      shell: pwsh
+      run: |
+        $report = Join-Path $pwd 'dist/sensor-check.json'
+        $process = Start-Process -FilePath (Join-Path $pwd 'dist/SeeSyst.exe') -ArgumentList @('--check-sensors', $report) -WindowStyle Hidden -Wait -PassThru
+        if (Test-Path -LiteralPath $report) { Get-Content -LiteralPath $report -Raw }
+        if ($process.ExitCode -ne 0) { throw 'Packaged sensor library check failed.' }
 
     # No exe artifact is uploaded: this build only checks that packaging works.
     # The downloadable exe lives on the GitHub Release (see release.yml).

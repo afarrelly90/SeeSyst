@@ -7,9 +7,24 @@ from app.services.telemetry_statistics import METRICS, add_sample
 
 
 class TelemetryStore:
-    def __init__(self, connection=None):
+    """Owns the worker's database connection.
+
+    batch_size=1 commits every sample (used by tests and one-off callers). The
+    monitoring worker batches: raw rows and the current hour's summary are
+    kept in one open transaction and committed together every batch_size
+    samples, on an hour change and on close. Because the backfill watermark is
+    committed in that same transaction, a crash loses at most one batch and
+    can never double count.
+    """
+
+    def __init__(self, connection=None, batch_size=1):
         self.connection = connection if connection is not None else db.connect_sqlCipher()
         self.owns_connection = connection is None
+        self.batch_size = max(1, int(batch_size))
+        self._bucket = None
+        self._summary = None
+        self._pending = 0
+        self._last_row_id = None
 
     def initialize(self):
         db.init_db(self.connection)
@@ -59,26 +74,58 @@ class TelemetryStore:
         ts = db.convert_to_epoch(stats.get("timestamp"))
         bucket = ts // 3600 * 3600
         try:
+            if self._pending and bucket != self._bucket:
+                self._flush()
             row_id = db.save_stat_entry(stats, self.connection)
-            summary = self._read_bucket(bucket)
+            if bucket != self._bucket or self._summary is None:
+                self._bucket, self._summary = bucket, self._read_bucket(bucket)
             values = {key: stats.get(source) for key, (source, *_rest) in METRICS.items()}
-            add_sample(summary, ts, values)
-            self._write_bucket(bucket, summary)
-            self._watermark(row_id)
-            self.connection.commit()
+            values["game_active"] = stats.get("game_active")
+            add_sample(self._summary, ts, values)
+            self._last_row_id = row_id
+            self._pending += 1
+            if self._pending >= self.batch_size:
+                self._flush()
         except Exception:
-            self.connection.rollback()
+            self._discard()
+            raise
+
+    def _flush(self):
+        if not self._pending:
+            return
+        self._write_bucket(self._bucket, self._summary)
+        self._watermark(self._last_row_id)
+        self.connection.commit()
+        self._pending = 0
+
+    def _discard(self):
+        """Roll back the open batch and forget the cached summary with it."""
+        self.connection.rollback()
+        self._bucket = self._summary = self._last_row_id = None
+        self._pending = 0
+
+    def flush(self):
+        """Commit pending samples now (before other writers share the connection)."""
+        try:
+            self._flush()
+        except Exception:
+            self._discard()
             raise
 
     def maintain(self):
+        self.flush()
         db.finalize_old_stats(self.connection)
 
     def clear(self):
+        self._discard()
         db.clear_all_data(self.connection)
 
     def close(self):
-        if self.owns_connection:
-            self.connection.close()
+        try:
+            self.flush()
+        finally:
+            if self.owns_connection:
+                self.connection.close()
 
 
 def read_analysis_buckets(start, end, bucket_seconds=3600):

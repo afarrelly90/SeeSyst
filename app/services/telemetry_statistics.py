@@ -25,10 +25,20 @@ METRICS = {
     "disk_read_bps": ("disk_read_bps", "bytes/s", None, None),
     "disk_write_bps": ("disk_write_bps", "bytes/s", None, None),
     "disk_active_time": ("disk_active_time", "%", 90, 98),
+    # 1.0.8: busiest logical CPU, power draw, thermal headroom and GPU clock limits.
+    "cpu_core_max": ("cpu_core_max", "%", 95, 99),
+    "cpu_power": ("cpu_power", "W", None, None),
+    "cpu_tjmax_distance": ("cpu_tjmax_distance", "K", None, None),
+    "gpu_power": ("gpu_power", "W", None, None),
+    "gpu_power_limited": ("gpu_power_limited", "flag", 1, 1),
+    "gpu_thermal_limited": ("gpu_thermal_limited", "flag", 1, 1),
 }
 EXTRA_COLUMNS = tuple(key for key in METRICS if key not in (
     "cpu_usage", "gpu_usage", "ram_usage", "disk_usage", "cpu_temp", "gpu_temp", "cpu_fan", "gpu_fan"
-)) + ("ram_total_bytes", "disk_total_bytes", "disk_used_bytes")
+)) + ("ram_total_bytes", "disk_total_bytes", "disk_used_bytes", "game_active")
+# Thresholds for paired-load clues; investigation hints, not proven FPS limits.
+CORE_BUSY = 95
+GPU_LOWER = 70
 
 
 def numeric(value):
@@ -36,6 +46,16 @@ def numeric(value):
 
 
 def add_sample(summary, timestamp, values):
+    """Add one observation. Samples taken while a game was in the foreground are
+    also added to a nested summary["game"], so game-only statistics survive
+    raw-data retention and merge like the rest."""
+    _add(summary, timestamp, values)
+    if values.get("game_active") == 1:
+        _add(summary.setdefault("game", {}), timestamp, values)
+    return summary
+
+
+def _add(summary, timestamp, values):
     summary["sample_count"] = summary.get("sample_count", 0) + 1
     summary["first_ts"] = min(summary.get("first_ts", timestamp), timestamp)
     summary["last_ts"] = max(summary.get("last_ts", timestamp), timestamp)
@@ -47,6 +67,11 @@ def add_sample(summary, timestamp, values):
         paired["cpu_busy_gpu_lower"] += int(cpu >= 90 and gpu < 70)
         paired["gpu_busy_cpu_lower"] += int(gpu >= 95 and cpu < 70)
         paired["both_busy"] += int(cpu >= 90 and gpu >= 95)
+        core = values.get("cpu_core_max")
+        if numeric(core) and 0 <= core <= 100:
+            # One maxed thread with an idle GPU is the classic CPU-bound game.
+            paired["core_count"] = paired.get("core_count", 0) + 1
+            paired["core_busy_gpu_lower"] = paired.get("core_busy_gpu_lower", 0) + int(core >= CORE_BUSY and gpu < GPU_LOWER)
     metrics = summary.setdefault("metrics", {})
     for key, (_, unit, warning, _) in METRICS.items():
         value = values.get(key)
@@ -71,6 +96,15 @@ def add_sample(summary, timestamp, values):
 
 
 def merge_summaries(summaries):
+    summaries = list(summaries)
+    result = _merge(summaries)
+    games = [summary["game"] for summary in summaries if summary.get("game")]
+    if games:
+        result["game"] = _merge(games)
+    return result
+
+
+def _merge(summaries):
     result = {"sample_count": 0, "metrics": {}}
     for summary in summaries:
         if not summary.get("sample_count"):
