@@ -1,9 +1,14 @@
 name: CI - Lint, Test & Build
 
 on:
-  push: # lint & build on all branches that are pushed
+  push: # test & lint on every branch; the exe build below only runs on main
   pull_request:
-    branches: [main] #lint & build on pull request to main
+    branches: [main] # test & lint on pull requests to main
+
+# A newer push to the same branch cancels the older, now-stale run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -52,7 +57,9 @@ jobs:
   build:
     runs-on: windows-latest # run on windows also
     needs: lint
-    if: success() # if linting passed
+    # Only build the exe for pushes to main. Branch and PR runs skip it, so they
+    # never store a ~100 MB exe. Releases build and attach their own exe.
+    if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
 
     steps:
     - uses: actions/checkout@v4
@@ -70,10 +77,5 @@ jobs:
     - name: Build executable with PyInstaller
       run: pyinstaller SeeSyst.spec
 
-    - name: Upload artifact
-      continue-on-error: true
-      uses: actions/upload-artifact@v4
-      with:
-        name: SeeSyst-exe
-        path: dist/SeeSyst.exe
-        retention-days: 1
+    # No exe artifact is uploaded: this build only checks that packaging works.
+    # The downloadable exe lives on the GitHub Release (see release.yml).
