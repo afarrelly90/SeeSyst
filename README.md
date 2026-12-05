@@ -1,6 +1,6 @@
 # SeeSyst
 
-Current version: **1.0.7**
+Current version: **1.0.8**
 
 SeeSyst is a desktop system monitoring and optimisation application for Windows, built with Python and PySide6 (PyQt).
 
