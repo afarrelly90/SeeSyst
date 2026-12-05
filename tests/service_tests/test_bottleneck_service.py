@@ -127,3 +127,36 @@ def test_gaming_verdict_asks_for_more_load_when_heavy_readings_are_scarce():
     assert "Not enough" in idle["headline"]
     assert service.gaming_verdict({})["state"] == "unknown"
     assert "gaming_load_pattern" in service.payload(_paired_series(40, 99), {}, {}, "needs")
+
+
+def test_gaming_verdict_prefers_game_only_readings_and_the_busiest_core():
+    from app.services import bottleneck_service as service
+    from app.services.telemetry_statistics import add_sample
+    statistics = {}
+    for index in range(400):  # Desktop time: idle, would read as "not enough load".
+        add_sample(statistics, 1000 + index * 3, {"cpu_usage": 10, "gpu_usage": 5})
+    for index in range(400):  # Game time: total CPU looks low but one core is maxed.
+        add_sample(statistics, 5000 + index * 3, {"cpu_usage": 40, "gpu_usage": 50, "cpu_core_max": 100, "game_active": 1})
+    verdict = service.gaming_verdict({"statistics": statistics})
+    assert verdict["source"] == "games"
+    assert verdict["state"] == "cpu"
+    assert "one processor core" in verdict["detail"]
+    assert verdict["game_minutes"] == 20
+
+
+def test_games_that_max_out_nothing_are_reported_as_headroom():
+    from app.services import bottleneck_service as service
+    from app.services.telemetry_statistics import add_sample
+    statistics = {}
+    for index in range(400):
+        add_sample(statistics, 1000 + index * 3, {"cpu_usage": 30, "gpu_usage": 60, "cpu_core_max": 70, "game_active": 1})
+    verdict = service.gaming_verdict({"statistics": statistics})
+    assert verdict["state"] == "headroom"
+    assert "FPS cap" in verdict["detail"]
+
+
+def test_session_summary_is_a_short_phrase():
+    from app.services import bottleneck_service as service
+    assert service.session_summary({"gpu_busy_share": .8, "cpu_bound_share": .05}) == ("Graphics card set the pace", "good")
+    assert service.session_summary({"gpu_busy_share": .1, "cpu_bound_share": .4})[1] == "warning"
+    assert "FPS cap" in service.session_summary({"gpu_busy_share": .05, "cpu_bound_share": .01})[0]

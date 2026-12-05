@@ -44,6 +44,14 @@ class StatsPage:
             if hasattr(ui, "vertical_spacer"):
                 ui.monitoring_content.layout().removeItem(ui.vertical_spacer)
             ui.monitoring_content.layout().addSpacing(12)
+            from app.pages.upgrade_widgets import Card, text_label
+            self.live_extra_card = Card()
+            self.live_extra_title = text_label("Gaming sensors", "section")
+            self.live_extra = text_label("Waiting for readings…", "muted")
+            self.live_extra_card.box.addWidget(self.live_extra_title)
+            self.live_extra_card.box.addWidget(self.live_extra)
+            ui.monitoring_content.layout().addWidget(self.live_extra_card)
+            ui.monitoring_content.layout().addSpacing(12)
             ui.monitoring_content.layout().addWidget(self.resource_panel)
             self.resource_panel.enabled_changed.connect(monitoring_service.set_resource_monitoring)
             monitoring_service.resources_updated.connect(self.resource_panel.accept_snapshot)
@@ -154,11 +162,34 @@ class StatsPage:
         self.ram_usage_history = deque(maxlen=history_maxlen)
         self.disk_usage_history = deque(maxlen=history_maxlen)
 
+    def update_live_extra(self, stats):
+        """Busiest core, power draw, GPU limits and the detected game, when sensors provide them."""
+        label = getattr(self, "live_extra", None)
+        if label is None:
+            return
+        parts = []
+        number = lambda key: stats.get(key) if isinstance(stats.get(key), (int, float)) else None
+        if number("cpu_core_max") is not None:
+            parts.append(f"Busiest core {number('cpu_core_max'):.0f}%")
+        if number("cpu_power") is not None:
+            parts.append(f"Processor {number('cpu_power'):.0f} W")
+        if number("gpu_power") is not None:
+            parts.append(f"Graphics card {number('gpu_power'):.0f} W")
+        limits = [name for key, name in (("gpu_power_limited", "power"), ("gpu_thermal_limited", "heat")) if stats.get(key) == 1]
+        if limits:
+            parts.append("Graphics card limited by " + " and ".join(limits))
+        game = stats.get("foreground_app") if stats.get("game_active") == 1 else None
+        parts.append(f"Game detected: {game}" if game else "No game in the foreground")
+        text = " · ".join(parts)
+        if label.text() != text:
+            label.setText(text)
+
     def update_ui(self, stats):
         self.latest_stats = stats
         if not self.is_page_visible():
             return
         self.update_detail_tab_availability(stats)
+        self.update_live_extra(stats)
         # cpu section - load
         self.apply_load_gauge_style(self.ui.cpu_load_bar, stats["cpu"])
         # cpu temperature

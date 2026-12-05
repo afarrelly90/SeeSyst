@@ -14,7 +14,8 @@ from app.services import bottleneck_service as adviser
 from app.services import hardware_inventory as inventory
 from app.services import hardware_prices as prices
 from app.services import upgrade_catalog as catalog
-from app.pages.upgrade_widgets import (Card, Disclosure, ResourceCard, AdviceView, CompatibilityView, OfferCard, scroll_page, text_label, tone)
+from app.pages.upgrade_widgets import (Card, Disclosure, ResourceCard, AdviceView, CompatibilityView, OfferCard, scroll_page, text_label, tone,
+                                       SensorAccessBanner, PerformanceChecks, SessionList, sensor_status)
 from app.services.settings_service import app_settings
 
 
@@ -70,6 +71,42 @@ def field_cell(title, widget):
     return body
 
 
+def run_performance_checks():
+    from app.services import performance_checks
+    return performance_checks.run_checks()
+
+
+def read_game_sessions(start, end):
+    from app.services import game_sessions
+    return game_sessions.read_sessions(start, end, limit=SessionList.slots)
+
+
+def extra_readings(statistics):
+    """Busiest core, power draw and GPU limits, when the sensors provide them."""
+    source = statistics.get("game") if (statistics.get("game") or {}).get("sample_count", 0) >= 100 else statistics
+    metrics = (source or {}).get("metrics", {})
+    parts = []
+
+    def item(key):
+        value = metrics.get(key, {})
+        return value if value.get("count", 0) >= 20 else None
+
+    core = item("cpu_core_max")
+    if core:
+        parts.append(f"Busiest processor core maxed out {core['high_count'] / core['count']:.0%} of the time")
+    for key, name in (("cpu_power", "Processor power"), ("gpu_power", "Graphics card power")):
+        power = item(key)
+        if power:
+            parts.append(f"{name} {power['sum'] / power['count']:.0f} W average, {power['max']:.0f} W peak")
+    for key, name in (("gpu_power_limited", "at its power limit"), ("gpu_thermal_limited", "slowed by heat")):
+        flag = item(key)
+        if flag and flag["high_count"]:
+            parts.append(f"Graphics card {name} {flag['high_count'] / flag['count']:.0%} of the time")
+    if not parts:
+        return ""
+    return ("While gaming: " if source is statistics.get("game") else "") + " · ".join(parts) + "."
+
+
 class BottlenecksPage(QWidget):
     back_requested = Signal()
 
@@ -85,6 +122,12 @@ class BottlenecksPage(QWidget):
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
         self.job = None
+        # Local reads (game sessions, settings checks) never wait behind an AI request.
+        self.side_pool = QThreadPool(self)
+        self.side_pool.setMaxThreadCount(1)
+        self.side_jobs = {}
+        self.sessions_revision = None
+        self.checks_started = False
         self.preference_timer = QTimer(self)
         self.preference_timer.setSingleShot(True)
         self.preference_timer.timeout.connect(self.save_preferences)
@@ -135,6 +178,7 @@ class BottlenecksPage(QWidget):
 
     def _pressure_tab(self):
         page, layout = scroll_page()
+        self.sensor_banner = SensorAccessBanner(lambda url: QDesktopServices.openUrl(QUrl(url)))
         hero = Card()
         top = QHBoxLayout()
         top.addWidget(text_label("What limits your games", "eyebrow"), 1)
@@ -161,7 +205,12 @@ class BottlenecksPage(QWidget):
         hero.box.addLayout(actions)
         self.hero = hero
         layout.addWidget(hero)
-        layout.addWidget(text_label("How often each part was near its limit", "headline"))
+        layout.addWidget(self.sensor_banner)
+        self.checks = PerformanceChecks()
+        self.checks.refresh.clicked.connect(self.run_checks)
+        layout.addWidget(self.checks)
+        self.cards_title = text_label("How often each part was near its limit", "headline")
+        layout.addWidget(self.cards_title)
         grid = QGridLayout()
         grid.setSpacing(12)
         self.resource_cards = {}
@@ -172,6 +221,10 @@ class BottlenecksPage(QWidget):
             self.resource_cards[key] = card
             grid.addWidget(card, index // 3, index % 3)
         layout.addLayout(grid)
+        self.extra_readings = text_label("", "muted")
+        layout.addWidget(self.extra_readings)
+        self.sessions = SessionList()
+        layout.addWidget(self.sessions)
         details = Disclosure("How this was worked out")
         self.paired, self.cooling = text_label("", "muted"), text_label("", "muted")
         details.content.addWidget(self.paired)
@@ -601,6 +654,10 @@ class BottlenecksPage(QWidget):
         if self.closed:
             return
         self.series = series or {}
+        game = self.series.get("statistics", {}).get("game") or {}
+        gaming = game.get("sample_count", 0) >= adviser.HEAVY_LOAD_MINIMUM
+        # Cards describe gameplay when there is enough of it; the technical table keeps all readings.
+        card_report = adviser.pressure({**self.series, "statistics": game}) if gaming else None
         report = adviser.pressure(self.series)
         verdict = adviser.gaming_verdict(self.series)
         self.headline.setText(verdict["headline"])
@@ -610,14 +667,22 @@ class BottlenecksPage(QWidget):
         self.verdict_also.setText(("Also check: " + ", ".join(also) + ".") if also else "")
         self.verdict_also.setVisible(bool(also))
         badge = {"gpu": "Graphics-limited", "cpu": "Processor-limited", "balanced": "Balanced",
-                 "mixed": "Depends on the game"}.get(verdict["state"], "Needs more gaming data")
+                 "mixed": "Depends on the game", "headroom": "Headroom left"}.get(verdict["state"], "Needs more gaming data")
         self.verdict_badge.setText(badge)
-        tone(self.verdict_badge, "warning" if verdict["state"] == "cpu" else "good" if verdict["state"] in ("gpu", "balanced") else "quiet")
+        tone(self.verdict_badge, "warning" if verdict["state"] == "cpu" else "good" if verdict["state"] in ("gpu", "balanced", "headroom") else "quiet")
         tone(self.hero, "warning" if verdict["state"] == "cpu" or also else "accent")
-        self.coverage.setText(f"Based on about {verdict['minutes']:.0f} minutes of heavy load in this period. This shows which part works hardest; it does not measure FPS.")
-        metrics = self.series.get("statistics", {}).get("metrics", {})
-        for index, row in enumerate(report["rows"]):
+        basis = (f"Based on about {verdict['game_minutes']:.0f} minutes of gameplay in this period" if verdict["source"] == "games" else
+                 f"Based on about {verdict['minutes']:.0f} minutes of heavy load in this period (no game sessions detected yet)")
+        self.coverage.setText(basis + ". This shows which part works hardest; it does not measure FPS.")
+        self.extra_readings.setText(extra_readings(self.series.get("statistics", {})))
+        self.extra_readings.setVisible(bool(self.extra_readings.text()))
+        self.load_sessions()
+        metrics = (game if gaming else self.series.get("statistics", {})).get("metrics", {})
+        self.cards_title.setText("How often each part was near its limit while gaming" if gaming else
+                                 "How often each part was near its limit")
+        for row in (card_report or report)["rows"]:
             self.resource_cards[row["key"]].update_reading(row, metrics.get(row["key"], {}))
+        for index, row in enumerate(report["rows"]):
             for column, key in enumerate(("label", "reading", "status", "action")):
                 item = self.pressure_table.item(index, column)
                 if item.text() != row[key]:
@@ -636,9 +701,50 @@ class BottlenecksPage(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.sensor_banner.set_status(sensor_status())
+        if not self.checks_started:
+            QTimer.singleShot(0, self.run_checks)
         if not self.detected and not self.busy and getattr(self.monitoring, "_consent_granted", True):
             QTimer.singleShot(0, self.detect_hardware)
         self.update_buttons()
+
+    def start_side_job(self, kind, function):
+        if self.closed or kind in self.side_jobs:
+            return
+        job = Job(self.generation, kind, function)
+        job.signals.finished.connect(self.side_finished)
+        job.signals.failed.connect(self.side_failed)
+        self.side_jobs[kind] = job
+        self.side_pool.start(job)
+
+    def side_finished(self, generation, kind, result):
+        self.side_jobs.pop(kind, None)
+        if generation != self.generation or self.closed:
+            return
+        if kind == "checks":
+            self.checks.set_checks(result or [])
+        elif kind == "sessions":
+            self.sessions.set_sessions(result or [], adviser.session_summary)
+
+    def side_failed(self, generation, kind, _message):
+        self.side_jobs.pop(kind, None)
+        if generation == self.generation and not self.closed and kind == "checks":
+            self.checks.set_busy("Settings could not be checked on this PC.")
+
+    def run_checks(self):
+        self.checks_started = True
+        self.checks.set_busy()
+        self.start_side_job("checks", run_performance_checks)
+
+    def load_sessions(self):
+        start, end = self.series.get("period_start"), self.series.get("period_end")
+        revision = (self.series.get("data_revision"), start, end)
+        if not start or not end or revision == self.sessions_revision:
+            if not start or not end:
+                self.sessions.set_sessions([], adviser.session_summary)
+            return
+        self.sessions_revision = revision
+        self.start_side_job("sessions", lambda: read_game_sessions(start, end))
 
     def start_job(self, kind, function):
         if self.busy or self.closed:
@@ -881,5 +987,6 @@ class BottlenecksPage(QWidget):
         self.preference_timer.stop()
         self.save_preferences()
         self.price_token.clear()
-        self.pool.clear()
-        self.pool.waitForDone()
+        for pool in (self.pool, self.side_pool):
+            pool.clear()
+            pool.waitForDone()

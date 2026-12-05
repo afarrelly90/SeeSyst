@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QTableWidget, QTableWidgetItem, QHeaderView, QWidget, QSizePolicy,
 )
 from app.services.analysis_service import AnalysisService
-from app.pages.upgrade_widgets import Card, Disclosure, Meter, text_label, tone
+from app.pages.upgrade_widgets import Card, Disclosure, Meter, SensorAccessBanner, text_label, tone
 
 
 def update_text(widget, text):
@@ -141,6 +141,10 @@ class AnalysisOverview(QFrame):
         layout.setSpacing(12)
         layout.setContentsMargins(16, 16, 16, 16)
 
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        self.sensor_banner = SensorAccessBanner(lambda url: QDesktopServices.openUrl(QUrl(url)))
+
         # 1. The main takeaway always comes first.
         self.verdict = Card()
         self.verdict.setObjectName("analysis_verdict")
@@ -159,6 +163,7 @@ class AnalysisOverview(QFrame):
             self.verdict.box.addWidget(label)
         tone(self.verdict, "accent")
         layout.addWidget(self.verdict)
+        layout.addWidget(self.sensor_banner)
 
         # 2. The readings that support it.
         heading = QHBoxLayout()

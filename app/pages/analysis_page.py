@@ -13,6 +13,7 @@ from app.services.analysis_service import AnalysisService
 from app.services import ai_provider_service as ai
 from app.services.ai_report_format import render_section
 from app.pages.analysis_widgets import install_analysis_controls
+from app.pages.upgrade_widgets import sensor_status
 
 
 @dataclass(frozen=True)
@@ -319,6 +320,7 @@ class AnalysisPage(QObject):
         self.set_bottlenecks(series)
         self.set_recommendations(series)
         self.overview.update_overview(self.analysis_service, series, self.current_context)
+        self.overview.sensor_banner.set_status(sensor_status())
         self.resource_panel.set_history(series.get("process_resources"), _metric_text, range_text)
         updated = series.get("generated_at")
         self.overview.status.setText(f"Readings updated {updated:%d %b %H:%M}. Focus highlights the selected measurements." if updated else "Readings are ready.")

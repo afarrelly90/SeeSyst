@@ -257,3 +257,55 @@ RECOMMENDATIONS:
     analysis.series_updated.emit({**analysis.current_series, "data_revision": "new"})
     assert view.checks.toggle.isChecked()
     assert "Motherboard:" in view.toPlainText()
+
+
+def test_free_checks_and_game_sessions_load_off_the_gui_thread(page, qtbot, monkeypatch):
+    widget, analysis, _monitoring = page
+    threads = []
+    main_thread = threading.get_ident()
+    def checks():
+        threads.append(threading.get_ident())
+        return [{"key": "power_plan", "title": "Power saver plan is on", "status": "check", "detail": "Power saver caps clocks.", "action": "Switch to Balanced."},
+                {"key": "game_mode", "title": "Game Mode", "status": "ok", "detail": "Game Mode is on.", "action": ""},
+                {"key": "pcie", "title": "PCIe link", "status": "unknown", "detail": "Could not read.", "action": ""}]
+    sessions = [{"app": "game.exe", "start_ts": 1_700_000_000, "minutes": 42, "headline": {"gpu_busy_share": .9, "cpu_bound_share": 0}}]
+    monkeypatch.setattr(module, "run_performance_checks", checks)
+    monkeypatch.setattr(module, "read_game_sessions", lambda *_: threads.append(threading.get_ident()) or sessions)
+    widget.run_checks()
+    qtbot.waitUntil(lambda: not widget.side_jobs)
+    assert not widget.checks.rows[0].isHidden()
+    assert widget.checks.rows[0].badge.text() == "Fix this"
+    assert widget.checks.rows[0].action.text() == "Switch to Balanced."
+    assert widget.checks.rows[1].isHidden()
+    from datetime import datetime
+    analysis.series_updated.emit({**analysis.current_series, "data_revision": "s", "period_start": datetime(2026, 1, 1), "period_end": datetime(2026, 2, 1)})
+    qtbot.waitUntil(lambda: not widget.side_jobs)
+    holder, name, _when, badge = widget.sessions.rows[0]
+    assert not holder.isHidden() and name.text() == "game.exe"
+    assert badge.text() == "Graphics card set the pace"
+    assert widget.sessions.empty.isHidden()
+    assert main_thread not in threads
+
+
+def test_sensor_banner_offers_pawnio_only_when_sensors_are_limited(page):
+    widget, _analysis, _monitoring = page
+    widget.sensor_banner.set_status({"level": "limited", "message": "CPU temperature needs PawnIO.",
+                                     "install_url": "https://pawnio.eu/", "install_command": "winget install namazso.PawnIO"})
+    assert not widget.sensor_banner.isHidden()
+    assert "winget install namazso.PawnIO" in widget.sensor_banner.command.text()
+    widget.sensor_banner.set_status({"level": "full"})
+    assert widget.sensor_banner.isHidden()
+
+
+def test_extra_readings_describe_core_power_and_limits():
+    from app.services.telemetry_statistics import add_sample
+    statistics = {}
+    for index in range(150):
+        add_sample(statistics, 1000 + index * 3, {"cpu_core_max": 99 if index % 2 else 50, "cpu_power": 80,
+                                                  "gpu_power": 200, "gpu_power_limited": 1, "game_active": 1})
+    text = module.extra_readings(statistics)
+    assert text.startswith("While gaming:")
+    assert "Busiest processor core maxed out 50%" in text
+    assert "Graphics card power 200 W average" in text
+    assert "at its power limit 100%" in text
+    assert module.extra_readings({}) == ""

@@ -646,8 +646,10 @@ QWidget#bottlenecks_page QPushButton, QFrame#analysis_overview QPushButton, QFra
 QWidget#bottlenecks_page QPushButton:hover, QFrame#analysis_overview QPushButton:hover, QFrame[upRole="card"] QPushButton:hover {
     border-color: @primary; background: @upquietbg; color: @text; font-weight: normal; }
 QPushButton[upRole="primary"]:enabled, QFrame[upRole="card"] QPushButton[upRole="primary"]:enabled,
+QFrame#analysis_overview QPushButton[upRole="primary"]:enabled,
 QWidget#bottlenecks_page QPushButton[upRole="primary"]:enabled { background: @upbutton; color: #ffffff; border: 1px solid @upbutton; font-weight: 600; }
 QPushButton[upRole="primary"]:enabled:hover, QFrame[upRole="card"] QPushButton[upRole="primary"]:enabled:hover,
+QFrame#analysis_overview QPushButton[upRole="primary"]:enabled:hover,
 QWidget#bottlenecks_page QPushButton[upRole="primary"]:enabled:hover { background: @primary; border-color: @primary; color: #ffffff; }
 QPushButton[upRole="segment"], QWidget#bottlenecks_page QPushButton[upRole="segment"] { min-height: 28px; padding: 3px 14px; border: 1px solid @border; border-radius: 6px; background: @upcard; color: @upmuted; }
 QPushButton[upRole="segment"]:checked, QWidget#bottlenecks_page QPushButton[upRole="segment"]:checked { background: @upbutton; border-color: @upbutton; color: #ffffff; font-weight: 600; }

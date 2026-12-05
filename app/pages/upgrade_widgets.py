@@ -349,3 +349,169 @@ class OfferCard(Card):
         self.price.setText(value["amount"] + " " + value["currency"])
         delivery = shipping["amount"] + " " + shipping["currency"] if shipping else "Not supplied"
         self.detail.setText(f"{offer['condition'] or 'Condition not supplied'} · Shipping: {delivery} · Check fees and exact model")
+
+
+def sensor_status():
+    try:
+        from app.services import system_service
+        return system_service.sensor_access_status()
+    except Exception:  # A status probe must never break a page.
+        return {"level": "full"}
+
+
+class SensorAccessBanner(Card):
+    """Explains missing sensors and offers the free PawnIO driver. Hidden when sensors are complete."""
+
+    def __init__(self, open_url, parent=None):
+        super().__init__(parent=parent)
+        self.open_url = open_url
+        self.url = None
+        row = QHBoxLayout()
+        self.title = text_label("Some hardware readings are unavailable", "section")
+        row.addWidget(self.title, 1)
+        self.button = QPushButton("Get PawnIO (free)")
+        self.button.setProperty("upRole", "primary")
+        self.button.clicked.connect(lambda: self.url and self.open_url(self.url))
+        row.addWidget(self.button)
+        self.box.addLayout(row)
+        self.message = text_label("", "muted")
+        self.command = text_label("", "muted")
+        self.box.addWidget(self.message)
+        self.box.addWidget(self.command)
+        tone(self, "warning")
+        self.hide()
+
+    def set_status(self, status):
+        level = (status or {}).get("level", "full")
+        self.setVisible(level != "full")
+        if level == "full":
+            return
+        self.url = status.get("install_url")
+        self.title.setText("Hardware sensors are unavailable" if level == "basic" else "CPU temperature and power need a free driver")
+        self.message.setText(status.get("message", ""))
+        command = status.get("install_command")
+        self.command.setText(f"Install it from the PawnIO website, or run: {command}. Then restart SeeSyst." if command else "")
+        self.command.setVisible(bool(command))
+        self.button.setVisible(bool(self.url))
+
+
+class CheckRow(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setProperty("upRole", "canvas")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 4, 0, 4)
+        box.setSpacing(2)
+        row = QHBoxLayout()
+        self.title = text_label("", "section")
+        self.badge = text_label("", "badge")
+        row.addWidget(self.title, 1)
+        row.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignTop)
+        box.addLayout(row)
+        self.detail = text_label("", "muted")
+        self.action = text_label("")
+        box.addWidget(self.detail)
+        box.addWidget(self.action)
+
+    def set_check(self, check):
+        status = check.get("status", "unknown")
+        self.title.setText(check.get("title", ""))
+        self.badge.setText({"check": "Fix this", "ok": "OK"}.get(status, "Couldn't check"))
+        tone(self.badge, {"check": "warning", "ok": "good"}.get(status, "quiet"))
+        self.detail.setText(check.get("detail", ""))
+        action = check.get("action", "") if status == "check" else ""
+        self.action.setText(action)
+        self.action.setVisible(bool(action))
+
+
+class PerformanceChecks(Card):
+    """Free fixes first; checks that passed or could not be read are folded away."""
+    slots = 10
+
+    def __init__(self, parent=None):
+        super().__init__("Free performance fixes", "Common Windows and hardware settings that cost FPS and cost nothing to fix.", parent)
+        self.status = text_label("Checking your settings…", "muted")
+        self.box.addWidget(self.status)
+        self.rows = [CheckRow() for _index in range(self.slots)]
+        for row in self.rows:
+            row.hide()
+            self.box.addWidget(row)
+        self.rest = Disclosure("Settings that look fine")
+        self.rest_rows = [CheckRow() for _index in range(self.slots)]
+        for row in self.rest_rows:
+            row.hide()
+            self.rest.content.addWidget(row)
+        self.box.addWidget(self.rest)
+        actions = QHBoxLayout()
+        self.refresh = QPushButton("Check again")
+        actions.addWidget(self.refresh)
+        actions.addStretch()
+        self.box.addLayout(actions)
+        self.rest.hide()
+
+    def set_checks(self, checks):
+        fixes = [check for check in checks if check.get("status") == "check"]
+        rest = [check for check in checks if check.get("status") != "check"]
+        rest.sort(key=lambda check: check.get("status") != "ok")
+        for rows, items in ((self.rows, fixes), (self.rest_rows, rest)):
+            for index, row in enumerate(rows):
+                if index < len(items):
+                    row.set_check(items[index])
+                row.setVisible(index < len(items))
+        passed = sum(check.get("status") == "ok" for check in checks)
+        self.status.setText(f"{len(fixes)} setting{'s' if len(fixes) != 1 else ''} worth changing." if fixes else
+                            "No free fixes found. Your settings look good." if checks else "No checks could run on this PC.")
+        tone(self, "warning" if fixes else "good" if checks else "")
+        self.rest.setVisible(bool(rest))
+        self.rest.toggle.setText(f"Settings that look fine or couldn't be read ({passed} fine, {len(rest) - passed} unknown)")
+
+    def set_busy(self, text="Checking your settings…"):
+        self.status.setText(text)
+
+
+class SessionList(Card):
+    """The most recent game sessions in the period and which part set the pace in each."""
+    slots = 5
+
+    def __init__(self, parent=None):
+        super().__init__("Recent game sessions", "Games are detected when they run in the foreground. Each session shows which part worked hardest.", parent)
+        self.empty = text_label("No game sessions recorded in this period yet. Sessions appear after you play for at least two minutes with monitoring on.", "muted")
+        self.box.addWidget(self.empty)
+        self.rows = []
+        for _index in range(self.slots):
+            row = QHBoxLayout()
+            name, when, badge = text_label("", "section"), text_label("", "muted"), text_label("", "badge")
+            when.setWordWrap(False)
+            row.addWidget(name, 1)
+            row.addWidget(when)
+            row.addWidget(badge)
+            holder = QWidget()
+            holder.setProperty("upRole", "canvas")
+            holder.setLayout(row)
+            row.setContentsMargins(0, 2, 0, 2)
+            holder.hide()
+            self.box.addWidget(holder)
+            self.rows.append((holder, name, when, badge))
+
+    def set_sessions(self, sessions, describe):
+        from datetime import datetime
+        for index, (holder, name, when, badge) in enumerate(self.rows):
+            if index < len(sessions):
+                session = sessions[index]
+                name.setText(session.get("app") or "Unknown game")
+                start = datetime.fromtimestamp(session.get("start_ts", 0))
+                when.setText(f"{start:%d %b %H:%M} · {session.get('minutes', 0):.0f} min")
+                text, state = describe(session.get("headline") or {})
+                badge.setText(text)
+                tone(badge, state)
+                head = session.get("headline") or {}
+                tips = []
+                if head.get("busiest_core_maxed_share") is not None:
+                    tips.append(f"Busiest core maxed {head['busiest_core_maxed_share']:.0%} of the time")
+                if head.get("gpu_busy_share") is not None:
+                    tips.append(f"graphics card at 95%+ {head['gpu_busy_share']:.0%} of the time")
+                if head.get("vram_peak") is not None:
+                    tips.append(f"graphics memory peak {min(head['vram_peak'], 100):.0f}%")
+                holder.setToolTip("; ".join(tips))
+            holder.setVisible(index < len(sessions))
+        self.empty.setVisible(not sessions)
