@@ -779,6 +779,16 @@ class AnalysisPage(QObject):
         self.ui.ai_analysis_status_value.setText(status_text)
 
     def set_ai_sections(self, summary_text, issues, recommendations):
+        # Placeholder and status messages get a compact box instead of a large empty report area.
+        has_report = bool(issues or recommendations)
+        outputs = self.ui.ai_analysis_outputs
+        if getattr(outputs, "_has_report", None) != has_report and hasattr(outputs, "setFixedHeight"):
+            outputs._has_report = has_report
+            outputs.setFixedHeight(300 if has_report else 110)
+            if callable(getattr(outputs, "tabBar", None)):
+                outputs.tabBar().setVisible(has_report)
+                if not has_report:
+                    outputs.setCurrentIndex(0)
         values = ((self.ui.ai_summary_output, summary_text or "No summary returned.", "summary"),
                   (self.ui.ai_issues_output, issues or ["No findings returned; this does not establish that the system is healthy."], "issues"),
                   (self.ui.ai_recommendations_output, recommendations or ["No next steps returned."], "recommendations"))

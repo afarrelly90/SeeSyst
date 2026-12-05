@@ -97,3 +97,33 @@ def test_adviser_uses_configured_provider_with_bounded_tokens_and_no_web_or_pric
     assert "bottleneck percentage" in args[2]
     assert kwargs["max_tokens"] == 3072
     assert kwargs["extra"]["reasoning_effort"] == "low"
+
+
+def _paired_series(cpu, gpu, count=400):
+    from app.services.telemetry_statistics import add_sample
+    statistics = {}
+    for index in range(count):
+        add_sample(statistics, 1000 + index * 3, {"cpu_usage": cpu, "gpu_usage": gpu, "ram_usage": 40})
+    return {"statistics": statistics}
+
+
+def test_gaming_verdict_names_the_part_that_sets_the_pace_without_percentages():
+    from app.services import bottleneck_service as service
+    gpu = service.gaming_verdict(_paired_series(40, 99))
+    cpu = service.gaming_verdict(_paired_series(97, 50))
+    both = service.gaming_verdict(_paired_series(95, 99))
+    assert gpu["state"] == "gpu" and "graphics card" in gpu["headline"]
+    assert cpu["state"] == "cpu" and "processor" in cpu["headline"]
+    assert both["state"] == "balanced"
+    for verdict in (gpu, cpu, both):
+        assert "%" not in verdict["headline"] + verdict["detail"] + verdict["next"]
+        assert "FPS uplift" not in verdict["next"]
+
+
+def test_gaming_verdict_asks_for_more_load_when_heavy_readings_are_scarce():
+    from app.services import bottleneck_service as service
+    idle = service.gaming_verdict(_paired_series(10, 5))
+    assert idle["state"] == "unknown"
+    assert "Not enough" in idle["headline"]
+    assert service.gaming_verdict({})["state"] == "unknown"
+    assert "gaming_load_pattern" in service.payload(_paired_series(40, 99), {}, {}, "needs")

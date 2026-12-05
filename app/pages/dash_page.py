@@ -63,6 +63,10 @@ class DashPage:
             self.refresh_dashboard()
 
     def setup_dashboard_ui(self):
+        # The designer caps the title width, which clips it with larger fonts or display scaling.
+        title = getattr(self.ui, "dashboard_title", None)
+        if title is not None and hasattr(title, "setMaximumWidth"):
+            title.setMaximumWidth(16777215)
         self.add_dashboard_controls()
         self.setup_charts()
         self.configure_dashboard_lists()

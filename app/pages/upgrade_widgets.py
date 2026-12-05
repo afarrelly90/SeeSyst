@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QGridLayout, QScrollArea, QRadioButton,
 )
 
+from app.services.telemetry_statistics import percentile
 from app.services.upgrade_presentation import advice_model, plain, short_lead
 
 
@@ -70,6 +71,32 @@ class Disclosure(QFrame):
         self.toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
 
 
+class Meter(QFrame):
+    """A thin, non-interactive bar. Fixed height so updates never shift layout."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setProperty("upRole", "meter")
+        self.setFixedHeight(6)
+        self.fill = QFrame(self)
+        self.fill.setProperty("upRole", "meterFill")
+        self.fraction = 0.0
+
+    def set_value(self, fraction, state="accent"):
+        self.fraction = max(0.0, min(1.0, fraction or 0.0))
+        tone(self.fill, state)
+        self._place()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._place()
+
+    def _place(self):
+        width = int(self.width() * self.fraction)
+        self.fill.setGeometry(0, 0, width, self.height())
+        self.fill.setVisible(width > 0)
+
+
 def scroll_page():
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)
@@ -85,9 +112,16 @@ def scroll_page():
 
 
 class ResourceCard(Card):
+    """How often one part was at its alert level. Quiet when there is nothing to act on."""
+
+    actions = {"cpu_usage": "Check CPU-heavy apps while gaming", "gpu_usage": "Normal in games; lower settings for more FPS",
+               "ram_usage": "Close memory-heavy apps; check RAM size", "gpu_memory_usage": "Lower texture quality and compare",
+               "disk_usage": "Free up space or add storage", "disk_active_time": "Check storage during slowdowns"}
+
     def __init__(self, name):
         super().__init__()
-        self.setFixedHeight(154)
+        self.setFixedHeight(132)
+        self.box.setSpacing(5)
         row = QHBoxLayout()
         row.addWidget(text_label(name, "section"))
         row.addStretch()
@@ -95,27 +129,34 @@ class ResourceCard(Card):
         row.addWidget(self.badge)
         self.value = text_label("Not available", "metric")
         self.detail = text_label("No valid readings", "muted")
+        self.meter = Meter(self)
         self.action = text_label("", "body")
-        self.action.setFixedHeight(34)
         self.box.addLayout(row)
         self.box.addWidget(self.value)
         self.box.addWidget(self.detail)
+        self.box.addWidget(self.meter)
         self.box.addWidget(self.action)
+        self.box.addStretch()
 
     def update_reading(self, row, metric):
         count = metric.get("count", 0)
         high = metric.get("high_count", 0) / count if count else None
-        state = "warning" if row["signal"] else "quiet"
-        self.badge.setText("Watch" if row["signal"] else "No data" if not count else "Limited" if count < 100 else "No repeat signal")
-        tone(self.badge, state)
+        # A busy graphics card is the expected state in games, not a warning.
+        expected = row["key"] == "gpu_usage"
+        warn = row["signal"] and not expected
+        state = "warning" if warn else "quiet"
+        badge = ("Busy" if expected else "Watch") if row["signal"] else "No data" if not count else "Limited data" if count < 100 else "OK"
+        self.badge.setText(badge)
+        tone(self.badge, "warning" if warn else "accent" if row["signal"] else "good" if badge == "OK" else "quiet")
         tone(self, state)
-        self.value.setText(f"{metric['max']:.1f}% peak" if count else "Not available")
-        self.detail.setText(f"{high:.1%} of samples ≥ {row['threshold']}%" if count else "This sensor has no usable history.")
-        actions = {"cpu_usage": "Check CPU-heavy tasks", "gpu_usage": "Compare lower graphics settings",
-                   "ram_usage": "Check memory-heavy apps", "gpu_memory_usage": "Review texture / VRAM use",
-                   "disk_usage": "Review files and free space", "disk_active_time": "Check storage during slowdowns"}
-        self.action.setText(actions[row["key"]] if row["signal"] else "Check monitoring / sensor support" if not count else "More monitoring needed" if count < 100 else "No change suggested by this reading")
-        self.setToolTip(row["reading"] + "\n" + row["action"])
+        self.value.setText(("Rarely high" if high < .005 else f"High {high:.1%} of the time") if count else "Not available")
+        typical = percentile(metric) if count else None
+        self.detail.setText((f"At or above {row['threshold']}%" + (f" · usually under {min(typical, 100):.0f}%" if typical is not None else ""))
+                            if count else "This sensor has no usable history.")
+        self.meter.set_value(min(1.0, (high or 0) * 5), "warning" if warn else "accent")
+        self.action.setText(self.actions[row["key"]] if row["signal"] else "")
+        self.action.setVisible(bool(row["signal"]))
+        self.setToolTip(row["reading"] + "\n" + row["action"] + "\nThe bar fills when readings reach the alert level 20% of the time or more.")
 
 
 class DetailRow(Card):
