@@ -2,7 +2,7 @@
 from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QGroupBox, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox, QComboBox, QTableWidget, QTableWidgetItem, QHeaderView
+from PySide6.QtWidgets import QGroupBox, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox, QComboBox, QTableWidget, QTableWidgetItem, QHeaderView, QSizePolicy
 
 from app.services.process_resources import METRICS, format_value
 
@@ -16,7 +16,8 @@ class ResourcePanel(QGroupBox):
         self.snapshot = {}
         self.focus = "All Metrics"
         self.range_text = ""
-        self.setFixedHeight(400)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.visible_rows = None
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
         self.ranking = QComboBox(self)
@@ -54,10 +55,21 @@ class ResourcePanel(QGroupBox):
         self.status = QLabel(self)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
-        self.status.setFixedHeight(54)
+        self.status.setMinimumHeight(36)
         layout.addWidget(self.status)
         self.ranking.currentIndexChanged.connect(self._render)
         self._render()
+
+    def _show_rows(self, count):
+        # Only rows with data are shown; empty placeholder rows read as clutter.
+        # The height changes only when the number of listed apps changes.
+        if count == self.visible_rows:
+            return
+        self.visible_rows = count
+        for row in range(5):
+            self.table.setRowHidden(row, row >= max(count, 1))
+        self.table.setVisible(count > 0)
+        self.table.setFixedHeight(max(count, 1) * 33 + 35)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -108,6 +120,7 @@ class ResourcePanel(QGroupBox):
                 if item.text() != value:
                     item.setText(value)
                 item.setToolTip(value + "\n" + tooltip)
+        self._show_rows(min(5, len(rows)))
         if self.historical:
             count = self.snapshot.get("samples", 0)
             self.status.setText(f"{count:,} app snapshots · approximately {self.snapshot.get('observed_seconds', 0) / 60:.1f} observed minutes. History covers at most {self.snapshot.get('retention_days', 30)} days. Matches show timing, not a confirmed cause. No per-app GPU data. Names stay local unless you export or run AI analysis." if count else

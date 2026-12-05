@@ -189,8 +189,8 @@ def test_focus_changes_reuse_widgets_and_keep_scroll_position_without_reading_da
 def test_background_refresh_keeps_existing_readings_selection_chart_view_and_scroll(analysis_page, qtbot):
     from PySide6.QtWidgets import QApplication
     page, _store, _units, _window = analysis_page
-    item = page.overview.findings_list.item(page.overview.findings_list.count() - 1)
-    page.overview.findings_list.setCurrentItem(item)
+    headline = page.overview.headline.text()
+    page.overview.weekly_details.toggle.setChecked(True)
     page.overview.details_button.setChecked(True)
     page.chart_tabs.setCurrentIndex(1)
     chart = page.plots["thermals"]
@@ -204,11 +204,12 @@ def test_background_refresh_keeps_existing_readings_selection_chart_view_and_scr
     page.refresh()
     assert page.current_series is series
     assert page.series_loading
-    assert page.overview.findings_list.currentItem() is item
+    assert page.overview.headline.text() == headline
     assert scrollbar.value() == position
     assert not page.ui.export_report_button.isEnabled()
     qtbot.waitUntil(lambda: not page.series_loading, timeout=5000)
-    assert page.overview.findings_list.currentItem() is item
+    assert page.overview.headline.text() == headline
+    assert page.overview.weekly_details.toggle.isChecked()
     assert page.overview.details_button.isChecked()
     assert page.chart_tabs.currentIndex() == 1
     assert chart.viewRange()[0] == pytest.approx([100, 200])
@@ -287,3 +288,33 @@ def test_chart_palette_changes_with_the_theme_without_refreshing_data(analysis_p
                                    for plot in page.plots.values()), timeout=3000)
     assert page.series_generation == generation
     QApplication.instance().setStyleSheet("")
+
+
+def test_weekly_headline_names_only_readings_that_moved():
+    from app.pages.analysis_widgets import weekly_headline
+    rows = [dict(label="Memory used", delta=4.0, change_text="+4.0 points · more used"),
+            dict(label="CPU load", delta=0.2, change_text="+0.2 points · about the same"),
+            dict(label="GPU temperature", delta=-2.5, change_text="-2.5 °C · cooler")]
+    assert weekly_headline(rows) == "Memory used rose 4.0 points and GPU temperature fell 2.5 °C. Everything else is about the same."
+    assert weekly_headline([dict(label="CPU load", delta=0.1, change_text="x")]) == "Everything is about the same as the week before."
+    assert weekly_headline([dict(label="CPU load", delta=None, change_text="No earlier readings")]).startswith("Not enough history")
+
+
+def test_verdict_leads_with_the_top_concern_and_lists_the_rest_once(qtbot):
+    from app.pages.analysis_widgets import AnalysisOverview
+    overview = AnalysisOverview()
+    qtbot.addWidget(overview)
+    findings = [dict(title="Memory pressure signal", evidence="High memory.", action="Close apps.", severity="warning", confidence="Good"),
+                dict(title="Storage capacity pressure", evidence="Disk full.", action="Clean up.", severity="critical", confidence="Good"),
+                dict(title="Free storage", evidence="10 GiB free.", action="Review.", severity="info", confidence="Good")]
+    series = {"statistics": {"sample_count": 5000}, "coverage": .5, "observed_seconds": 36000}
+    overview.update_findings(series, findings)
+    assert overview.headline.text() == "Memory usage was often high"
+    assert overview.next_step.text() == "Next step: Close apps."
+    assert not overview.finding_cards[0].isHidden()
+    assert overview.finding_cards[0].title.text() == "Storage is getting full"
+    assert overview.finding_cards[1].isHidden()
+    assert overview.other_notes.toggle.text() == "Other notes (1)"
+    overview.update_findings(series, findings[2:])
+    assert overview.headline.text() == "Your PC looks healthy for this period"
+    assert overview.finding_cards[0].isHidden()

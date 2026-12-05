@@ -1,13 +1,12 @@
 """Persistent analysis widgets; refresh values without rebuilding the page."""
-from html import escape
 
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QCheckBox, QTableWidget, QTableWidgetItem, QHeaderView, QListWidget,
-    QListWidgetItem, QTextBrowser, QWidget, QSizePolicy,
+    QCheckBox, QTableWidget, QTableWidgetItem, QHeaderView, QWidget, QSizePolicy,
 )
 from app.services.analysis_service import AnalysisService
+from app.pages.upgrade_widgets import Card, Disclosure, Meter, text_label, tone
 
 
 def update_text(widget, text):
@@ -42,39 +41,76 @@ def update_table(table, rows):
             item.setToolTip(text)
 
 
-class MetricCard(QFrame):
+class MetricCard(Card):
+    """One reading: average, typical ceiling and a plain-language status badge."""
+
     def __init__(self, title, parent):
-        super().__init__(parent)
+        super().__init__(parent=parent)
         self.setObjectName("analysis_metric_card")
-        self.setFixedHeight(106)
+        self.setFixedHeight(118)
         self.setMinimumWidth(150)
-        layout = QVBoxLayout(self)
-        layout.setSpacing(3)
-        layout.setContentsMargins(10, 8, 10, 8)
-        self.title = QLabel(title, self)
-        self.value = QLabel("No readings", self)
-        font = self.value.font()
-        font.setPointSize(19)
-        font.setBold(True)
-        self.value.setFont(font)
-        self.detail = QLabel("Collecting history", self)
-        self.status = QLabel("Waiting for monitoring", self)
-        for label in (self.title, self.value, self.detail, self.status):
-            label.setTextFormat(Qt.TextFormat.PlainText)
-            layout.addWidget(label)
+        self.box.setSpacing(4)
+        row = QHBoxLayout()
+        self.title = text_label(title, "eyebrow")
+        self.status = text_label("Waiting", "badge")
+        row.addWidget(self.title, 1)
+        row.addWidget(self.status)
+        self.box.addLayout(row)
+        self.value = text_label("No readings", "metric")
+        self.detail = text_label("Collecting history", "muted")
+        self.meter = Meter(self)
+        self.box.addWidget(self.value)
+        self.box.addWidget(self.detail)
+        self.box.addStretch()
+        self.box.addWidget(self.meter)
 
     def update_values(self, model, focused):
         update_text(self.value, model["value"])
         update_text(self.detail, model["detail"])
         update_text(self.status, model["status"])
-        self.setToolTip(f"{model['label']}: average for the selected time range. {model['detail']}. {model['status']}.")
-        state = (focused, model["severity"])
-        if getattr(self, "_state", None) != state:
-            self._state = state
+        self.setToolTip(f"{model['label']}: average for the selected time range. {model['detail']}. {model['status']}. "
+                        "The bar shows how often readings reached the alert level.")
+        state = {"critical": "critical", "warning": "warning"}.get(model["severity"], "quiet")
+        tone(self.status, state if model["severity"] != "info" or model["status"] != "Below the alert level" else "good")
+        tone(self, state if state != "quiet" else "")
+        fraction = model.get("high_fraction")
+        # Scale so 20% of readings at the alert level fills the bar; the exact share is in the tooltip/detail.
+        self.meter.set_value(min(1.0, (fraction or 0) * 5), state if state != "quiet" else "accent")
+        if self.property("focused") != focused:
             self.setProperty("focused", focused)
-            self.setProperty("severity", model["severity"])
-            self.style().unpolish(self)
-            self.style().polish(self)
+            for label in (self.title, self.value, self.detail):
+                label.setEnabled(focused)
+
+
+class FindingCard(Card):
+    """A finding that needs attention: what was seen, and what to do about it."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent=parent)
+        self.setObjectName("analysis_finding")
+        row = QHBoxLayout()
+        self.title = text_label("", "section")
+        self.badge = text_label("", "badge")
+        row.addWidget(self.title, 1)
+        row.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignTop)
+        self.box.addLayout(row)
+        self.evidence = text_label("", "muted")
+        self.action = text_label("")
+        self.box.addWidget(self.evidence)
+        self.box.addWidget(self.action)
+
+    def update_finding(self, title, finding):
+        update_text(self.title, title)
+        update_text(self.badge, SEVERITY_TEXT[finding["severity"]])
+        update_text(self.evidence, finding["evidence"])
+        update_text(self.action, "Next step: " + finding["action"])
+        self.setToolTip("History quality: " + finding["confidence"])
+        state = {"critical": "critical", "warning": "warning"}.get(finding["severity"], "accent")
+        tone(self, state)
+        tone(self.badge, state if state != "accent" else "quiet")
+
+
+SEVERITY_TEXT = {"critical": "Needs attention", "warning": "Worth checking", "info": "Note"}
 
 
 class AnalysisOverview(QFrame):
@@ -83,80 +119,97 @@ class AnalysisOverview(QFrame):
         "GPU temperature excursions": "GPU ran hot at times",
         "Memory pressure signal": "Memory usage was often high",
         "Storage capacity pressure": "Storage is getting full",
+        "Storage growth": "Storage use is growing",
+        "CPU frequently busy": "Processor was often busy",
+        "GPU frequently busy": "Graphics card worked hard (normal while gaming)",
+        "VRAM pressure signal": "Graphics memory was often nearly full",
+        "Available memory": "Lowest free memory",
+        "Free storage": "Free storage space",
         "Partial observation": "More monitoring will give a clearer picture",
         "Unavailable sensors": "Some readings are unavailable",
         "No sustained concern established": "No repeated high readings found",
+        "Collecting data": "No readings yet for this period",
+        "More readings needed": "Not enough readings yet",
     }
+    max_cards = 4
+    max_notes = 6
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("analysis_overview")
         layout = QVBoxLayout(self)
-        layout.setSpacing(10)
-        self.title = QLabel("At a glance", self)
-        font = self.title.font()
-        font.setPointSize(16)
-        font.setBold(True)
-        self.title.setFont(font)
-        self.headline = QLabel("A little more monitoring is needed", self)
-        self.headline.setWordWrap(True)
-        self.headline.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.headline.setFixedHeight(36)
+        layout.setSpacing(12)
+        layout.setContentsMargins(16, 16, 16, 16)
+
+        # 1. The main takeaway always comes first.
+        self.verdict = Card()
+        self.verdict.setObjectName("analysis_verdict")
+        top = QHBoxLayout()
+        self.title = text_label("Main takeaway", "eyebrow")
+        self.verdict_badge = text_label("Loading", "badge")
+        top.addWidget(self.title, 1)
+        top.addWidget(self.verdict_badge)
+        self.verdict.box.addLayout(top)
+        self.headline = text_label("A little more monitoring is needed", "title")
+        self.headline.setMinimumHeight(30)
+        self.lead = text_label("", "body")
+        self.next_step = text_label("", "body")
+        self.also = text_label("", "muted")
+        for label in (self.headline, self.lead, self.next_step, self.also):
+            self.verdict.box.addWidget(label)
+        tone(self.verdict, "accent")
+        layout.addWidget(self.verdict)
+
+        # 2. The readings that support it.
         heading = QHBoxLayout()
-        heading.addWidget(self.title)
-        heading.addWidget(self.headline, 1)
+        heading.addWidget(text_label("Your readings", "headline"))
+        heading.addStretch()
+        self.context = text_label("Selected time range", "muted")
+        self.context.setWordWrap(False)
+        heading.addWidget(self.context)
         layout.addLayout(heading)
-        self.context = QLabel("Selected time range · averages and observed peaks", self)
-        self.context.setFixedHeight(26)
-        self.context.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.context)
         grid = QGridLayout()
+        grid.setSpacing(10)
         self.cards = {}
         for index, (key, title) in enumerate(AnalysisService.metric_labels.items()):
             card = MetricCard(title, self)
             self.cards[key] = card
             grid.addWidget(card, index // 3, index % 3)
         layout.addLayout(grid)
-        self.coverage = QLabel("Collecting monitoring history…", self)
-        self.coverage.setWordWrap(True)
-        self.coverage.setFixedHeight(42)
-        self.coverage.setTextFormat(Qt.TextFormat.PlainText)
+        self.coverage = text_label("Collecting monitoring history…", "muted")
+        self.coverage.setMinimumHeight(20)
         layout.addWidget(self.coverage)
-        self.status = QLabel("Loading observations…", self)
-        self.status.setWordWrap(True)
-        self.status.setFixedHeight(30)
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status = text_label("Loading observations…", "muted")
+        self.status.setMinimumHeight(20)
         layout.addWidget(self.status)
-        weekly_title = QLabel("What changed since last week?", self)
-        weekly_title.setFont(font)
-        layout.addWidget(weekly_title)
-        weekly_note = QLabel("Last 7 days compared with the 7 days before · observed averages, through the last complete hour", self)
-        weekly_note.setWordWrap(True)
-        weekly_note.setFixedHeight(38)
-        layout.addWidget(weekly_note)
+
+        # 3. Everything that needs a look, each with a next step.
+        self.findings_title = text_label("Also worth checking", "headline")
+        layout.addWidget(self.findings_title)
+        self.finding_cards = [FindingCard(self) for _index in range(self.max_cards)]
+        for card in self.finding_cards:
+            card.hide()
+            layout.addWidget(card)
+        self.other_notes = Disclosure("Other notes")
+        self.note_labels = [text_label("", "muted") for _index in range(self.max_notes)]
+        for note in self.note_labels:
+            self.other_notes.content.addWidget(note)
+        layout.addWidget(self.other_notes)
+        self.finding_data = {}
+
+        # 4. What changed: one line, the table on request.
+        layout.addWidget(text_label("What changed since last week", "headline"))
+        self.weekly_headline = text_label("Collecting weekly history.")
+        layout.addWidget(self.weekly_headline)
+        self.weekly_details = Disclosure("Compare every reading")
         self.weekly_table = make_table(self, ["Reading", "Last 7 days", "Week before", "Change"])
         self.weekly_table.setAccessibleName("Weekly comparison of observed averages")
         self.weekly_table.horizontalHeader().setToolTip("Usage changes are percentage points, not relative percentages. About the same means less than 1 point or 1°C change. Missing history is never treated as zero.")
-        layout.addWidget(self.weekly_table)
-        self.weekly_coverage = QLabel("Collecting weekly history", self)
-        self.weekly_coverage.setWordWrap(True)
-        self.weekly_coverage.setFixedHeight(52)
-        self.weekly_coverage.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.weekly_coverage)
-        finding_title = QLabel("What to do next", self)
-        finding_title.setFont(font)
-        layout.addWidget(finding_title)
-        self.findings_list = QListWidget(self)
-        self.findings_list.setFixedHeight(138)
-        self.findings_list.setAccessibleName("Select a finding to see its evidence and next step")
-        layout.addWidget(self.findings_list)
-        self.finding_detail = QTextBrowser(self)
-        self.finding_detail.setOpenExternalLinks(False)
-        self.finding_detail.setFixedHeight(124)
-        layout.addWidget(self.finding_detail)
-        self.finding_items = {}
-        self.finding_data = {}
-        self.findings_list.currentItemChanged.connect(self._show_finding)
+        self.weekly_details.content.addWidget(self.weekly_table)
+        self.weekly_coverage = text_label("Collecting weekly history", "muted")
+        self.weekly_details.content.addWidget(self.weekly_coverage)
+        layout.addWidget(self.weekly_details)
+
         self.details_button = QPushButton("Show detailed readings", self)
         self.details_button.setCheckable(True)
         self.details_button.toggled.connect(self._toggle_details)
@@ -174,78 +227,69 @@ class AnalysisOverview(QFrame):
 
     def clear_findings(self):
         # Used only for explicit history deletion, never during a refresh.
-        self.findings_list.clear()
-        self.finding_items.clear()
-        self.finding_data.clear()
-        self.finding_detail.clear()
-        self._detail_text = None
+        self.finding_data = {}
+        for card in self.finding_cards:
+            card.hide()
+        for note in self.note_labels:
+            note.clear()
+        self.other_notes.hide()
+
+    def friendly(self, finding):
+        return self.friendly_titles.get(finding["title"], finding["title"])
 
     def update_findings(self, series, findings):
         count = series.get("statistics", {}).get("sample_count", 0)
         concerns = [f for f in findings if f["severity"] in ("critical", "warning")]
-        headline = (self.friendly_titles.get(concerns[0]["title"], concerns[0]["title"]) if len(concerns) == 1 else
-                    f"{len(concerns)} things worth checking" if concerns else
-                    "A little more monitoring is needed" if count < 100 or series.get("coverage", 0) < .1 else
-                    "No repeated high readings found")
+        notes = [f for f in findings if f["severity"] not in ("critical", "warning")]
+        thin = count < 100 or series.get("coverage", 0) < .1
+        if concerns:
+            top = concerns[0]
+            headline, lead, step = self.friendly(top), top["evidence"], "Next step: " + top["action"]
+            badge, state = (f"{len(concerns)} things to check" if len(concerns) > 1 else "1 thing to check"), \
+                ("critical" if top["severity"] == "critical" else "warning")
+            also = ""
+        elif not count:
+            headline, lead = "No readings yet for this period", notes[0]["evidence"] if notes else ""
+            step, badge, state, also = "Next step: keep monitoring on, then check back in a few minutes.", "No data", "accent", ""
+        elif thin:
+            headline = "Nothing stands out yet"
+            lead = f"Only {series.get('observed_seconds', 0) / 3600:.1f} hours of readings so far, so the picture is incomplete."
+            step = "Next step: leave monitoring on while you game or work normally, then check back."
+            badge, state, also = "Early picture", "accent", ""
+        else:
+            headline = "Your PC looks healthy for this period"
+            lead = "No reading reached its alert level often enough to be worth acting on."
+            step, badge, state, also = "Nothing to do. Check back after heavier use or a change to your setup.", "All clear", "good", ""
         update_text(self.headline, headline)
+        update_text(self.lead, lead)
+        update_text(self.next_step, step)
+        update_text(self.also, also)
+        self.also.setVisible(bool(also))
+        self.lead.setVisible(bool(lead))
+        update_text(self.verdict_badge, badge)
+        tone(self.verdict, state)
+        tone(self.verdict_badge, state if state in ("warning", "critical", "good") else "quiet")
         updated = series.get("generated_at")
         update_text(self.coverage,
-            f"Based on {series.get('observed_seconds', 0) / 3600:.1f} monitored hours · {count:,} readings · "
-            f"{series.get('coverage', 0):.0%} of this time range observed. Offline time is unknown."
-            + (" Older daily averages appear only in charts, not peak readings." if series.get("legacy_days") else ""))
+            f"Based on {series.get('observed_seconds', 0) / 3600:.1f} monitored hours ({series.get('coverage', 0):.0%} of this period, "
+            f"{count:,} readings). Time when the PC was off or monitoring was paused is not included."
+            + (" Older daily averages appear only in the charts." if series.get("legacy_days") else ""))
         self.coverage.setToolTip("Monitoring time is estimated using the nominal 3-second sampling interval." +
                                  (f" Last refreshed {updated:%d %b %Y %H:%M:%S}." if updated else ""))
-        selected = self.findings_list.currentItem()
-        selected_key = selected.data(Qt.ItemDataRole.UserRole) if selected else None
-        old_scroll = self.findings_list.verticalScrollBar().value()
-        occurrences, ordered, data = {}, [], {}
-        self.findings_list.blockSignals(True)
-        for finding in findings:
-            title = finding["title"]
-            number = occurrences.get(title, 0)
-            occurrences[title] = number + 1
-            key = f"{title}:{number}"
-            item = self.finding_items.get(key)
-            if item is None:
-                item = QListWidgetItem()
-                item.setData(Qt.ItemDataRole.UserRole, key)
-                item.setSizeHint(QSize(0, 31))
-                self.finding_items[key] = item
-            priority = {"critical": "Needs attention", "warning": "Worth checking", "info": "Info"}[finding["severity"]]
-            item.setText(f"{priority} · {self.friendly_titles.get(title, title)}")
-            item.setToolTip(finding["evidence"])
-            ordered.append(key)
-            data[key] = finding
-        for key in list(self.finding_items):
-            if key not in data:
-                item = self.finding_items.pop(key)
-                self.findings_list.takeItem(self.findings_list.row(item))
-        for index, key in enumerate(ordered):
-            item = self.finding_items[key]
-            row = self.findings_list.row(item)
-            if row != index:
-                if row >= 0:
-                    self.findings_list.takeItem(row)
-                self.findings_list.insertItem(index, item)
-        self.finding_data = data
-        key = selected_key if selected_key in data else ordered[0] if ordered else None
-        self.findings_list.setCurrentItem(self.finding_items[key] if key else None)
-        self.findings_list.blockSignals(False)
-        self.findings_list.verticalScrollBar().setValue(old_scroll)
-        self._show_finding()
-
-    def _show_finding(self, *_args):
-        selected = self.findings_list.currentItem()
-        finding = self.finding_data.get(selected.data(Qt.ItemDataRole.UserRole)) if selected else None
-        text = (f"<b>What we saw:</b> {escape(finding['evidence'])}<br>"
-                f"<b>Next step:</b> {escape(finding['action'])}<br>"
-                f"<b>History quality:</b> {escape(finding['confidence'])}" if finding else "No findings for this selection.")
-        if text != getattr(self, "_detail_text", None):
-            self._detail_text = text
-            scrollbar = self.finding_detail.verticalScrollBar()
-            position = scrollbar.value()
-            self.finding_detail.setHtml(text)
-            scrollbar.setValue(position)
+        self.finding_data = {f"{finding['title']}:{index}": finding for index, finding in enumerate(findings)}
+        rest = concerns[1:]
+        for index, card in enumerate(self.finding_cards):
+            if index < len(rest):
+                card.update_finding(self.friendly(rest[index]), rest[index])
+            card.setVisible(index < len(rest))
+        self.findings_title.setVisible(bool(rest))
+        shown = notes[:self.max_notes]
+        for index, label in enumerate(self.note_labels):
+            if index < len(shown):
+                update_text(label, f"{self.friendly(shown[index])}: {shown[index]['evidence']} {shown[index]['action']}")
+            label.setVisible(index < len(shown))
+        self.other_notes.setVisible(bool(shown))
+        update_text(self.other_notes.toggle, f"Other notes ({len(shown)})")
 
     def update_measurements(self, rows):
         # Callers supply all metrics so focus changes never resize the table.
@@ -253,7 +297,7 @@ class AnalysisOverview(QFrame):
 
     def update_overview(self, service, series, context):
         focus = set(series.get("keys", service.analysis_keys))
-        update_text(self.context, f"{context[0]} · {context[1]} focus · averages and observed peaks")
+        update_text(self.context, f"{context[0]} · {context[1]} · averages, with the level 95% of readings stayed under")
         for model in service.overview_metrics(series):
             self.cards[model["key"]].update_values(model, model["key"] in focus)
         self.update_findings(series, service.findings(series))
@@ -266,7 +310,26 @@ class AnalysisOverview(QFrame):
                 font = item.font()
                 font.setBold(len(focus) < len(service.analysis_keys) and row["key"] in focus)
                 item.setFont(font)
+        update_text(self.weekly_headline, weekly_headline(rows))
         update_text(self.weekly_coverage, service.weekly_summary(series))
+
+
+def weekly_headline(rows):
+    """One sentence that names only the readings that actually moved."""
+    changed = [row for row in rows if row.get("delta") is not None and abs(row["delta"]) >= 1]
+    compared = [row for row in rows if row.get("delta") is not None]
+    if not compared:
+        return "Not enough history in both weeks to compare yet. Keep monitoring on for a fuller comparison."
+    if not changed:
+        return "Everything is about the same as the week before."
+    changed.sort(key=lambda row: abs(row["delta"]), reverse=True)
+    parts = []
+    for row in changed[:3]:
+        amount = row["change_text"].split(" · ")[0].lstrip("+-")
+        parts.append(f"{row['label']} {'rose' if row['delta'] > 0 else 'fell'} {amount}")
+    rest = len(compared) - len(changed)
+    text = ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1]
+    return text[0].upper() + text[1:] + (". Everything else is about the same." if rest else ".")
 
 
 def install_analysis_controls(page):

@@ -113,15 +113,14 @@ class BottlenecksPage(QWidget):
         font.setBold(True)
         title.setFont(font)
         outer.addWidget(title)
-        outer.addWidget(label("Check pressure, compare parts, and see what else needs changing."))
+        outer.addWidget(label("See what limits your games, and what an upgrade would really need."))
         self.snapshot = text_label("Waiting for Analysis readings", "muted")
         outer.addWidget(self.snapshot)
         self.tabs = QTabWidget()
         outer.addWidget(self.tabs, 1)
         self._pressure_tab()
         self._profile_tab()
-        self._advice_tab("needs", "Recommended upgrades")
-        self._advice_tab("explore", "Explore upgrades")
+        self._advice_tabs()
         self._prices_tab()
         self.status = label("")
         outer.addWidget(self.status)
@@ -136,30 +135,44 @@ class BottlenecksPage(QWidget):
 
     def _pressure_tab(self):
         page, layout = scroll_page()
-        hero = Card("Where to start")
-        tone(hero, "accent")
-        self.headline, self.coverage = text_label("", "headline"), text_label("", "muted")
-        self.headline.setFixedHeight(46)
-        hero.box.addWidget(self.headline)
-        hero.box.addWidget(self.coverage)
+        hero = Card()
+        top = QHBoxLayout()
+        top.addWidget(text_label("What limits your games", "eyebrow"), 1)
+        self.verdict_badge = text_label("Waiting", "badge")
+        top.addWidget(self.verdict_badge)
+        hero.box.addLayout(top)
+        self.headline = text_label("", "title")
+        self.headline.setMinimumHeight(30)
+        self.verdict_detail = text_label("")
+        self.verdict_next = text_label("")
+        self.verdict_also = text_label("", "muted")
+        self.coverage = text_label("", "muted")
+        for widget in (self.headline, self.verdict_detail, self.verdict_next, self.verdict_also, self.coverage):
+            hero.box.addWidget(widget)
+        actions = QHBoxLayout()
+        advice_button = QPushButton("Get upgrade advice")
+        advice_button.setProperty("upRole", "primary")
+        advice_button.clicked.connect(lambda: self.tabs.setCurrentWidget(self.advice_tab))
+        goals_button = QPushButton("Set your goals")
+        goals_button.clicked.connect(lambda: self.tabs.setCurrentWidget(self.profile_tab))
+        actions.addWidget(advice_button)
+        actions.addWidget(goals_button)
+        actions.addStretch()
+        hero.box.addLayout(actions)
+        self.hero = hero
         layout.addWidget(hero)
+        layout.addWidget(text_label("How often each part was near its limit", "headline"))
         grid = QGridLayout()
         grid.setSpacing(12)
         self.resource_cards = {}
-        for index, (key, name) in enumerate((("cpu_usage", "Processor"), ("gpu_usage", "Graphics"),
+        for index, (key, name) in enumerate((("cpu_usage", "Processor"), ("gpu_usage", "Graphics card"),
                 ("ram_usage", "Memory"), ("gpu_memory_usage", "Graphics memory"),
                 ("disk_usage", "Storage space"), ("disk_active_time", "Disk activity"))):
             card = ResourceCard(name)
             self.resource_cards[key] = card
             grid.addWidget(card, index // 3, index % 3)
         layout.addLayout(grid)
-        foot = QHBoxLayout()
-        foot.addWidget(text_label("High readings are clues. Check them during the workload you want to improve.", "muted"), 1)
-        next_button = QPushButton("Set your goals →")
-        next_button.clicked.connect(lambda: self.tabs.setCurrentWidget(self.profile_tab))
-        foot.addWidget(next_button)
-        layout.addLayout(foot)
-        details = Disclosure("How these readings were judged")
+        details = Disclosure("How this was worked out")
         self.paired, self.cooling = text_label("", "muted"), text_label("", "muted")
         details.content.addWidget(self.paired)
         details.content.addWidget(self.cooling)
@@ -280,8 +293,53 @@ class BottlenecksPage(QWidget):
             signal.connect(self.inputs_changed)
         self.tabs.addTab(self.profile_tab, "Your system")
 
-    def _advice_tab(self, mode, title):
-        page, layout = scroll_page()
+    def _advice_tabs(self):
+        """One tab, two questions: what to upgrade, or does a specific part make sense."""
+        self.advice_tab, layout = scroll_page()
+        switch = QHBoxLayout()
+        switch.setSpacing(6)
+        self.advice_mode = QButtonGroup(self)
+        self.advice_mode.setExclusive(True)
+        self.advice_panels = []
+        for index, (mode, text) in enumerate((("needs", "What should I upgrade?"), ("explore", "Check a specific part"))):
+            button = QPushButton(text)
+            button.setCheckable(True)
+            button.setProperty("upRole", "segment")
+            button.setChecked(index == 0)
+            self.advice_mode.addButton(button, index)
+            switch.addWidget(button)
+            panel = QWidget()
+            panel.setProperty("upRole", "canvas")
+            box = QVBoxLayout(panel)
+            box.setContentsMargins(0, 0, 0, 0)
+            box.setSpacing(14)
+            self._advice_panel(mode, box)
+            panel.setVisible(index == 0)
+            self.advice_panels.append(panel)
+        switch.addStretch()
+        self.advice_mode.idClicked.connect(self._switch_advice_panel)
+        layout.addLayout(switch)
+        for panel in self.advice_panels:
+            layout.addWidget(panel)
+        layout.addStretch()
+        self.tabs.addTab(self.advice_tab, "Upgrade advice")
+
+    def _switch_advice_panel(self, index):
+        # Hidden panels take no space, so the shorter panel never leaves a gap.
+        for position, panel in enumerate(self.advice_panels):
+            panel.setVisible(position == index)
+
+    def current_advice_mode(self):
+        return "needs" if self.advice_mode.checkedId() == 0 else "explore"
+
+    def show_advice_mode(self, mode):
+        index = 0 if mode == "needs" else 1
+        self.advice_mode.button(index).setChecked(True)
+        self._switch_advice_panel(index)
+        self.tabs.setCurrentWidget(self.advice_tab)
+
+    def _advice_panel(self, mode, layout):
+        page = self.advice_tab
         if mode == "explore":
             selector = Card("Choose an upgrade to compare", "Check a part you have in mind, or ask for suitable options.")
             row = QHBoxLayout()
@@ -323,7 +381,7 @@ class BottlenecksPage(QWidget):
         copy.clicked.connect(lambda _checked=False, kind=mode: QApplication.clipboard().setText(self.reports.get(kind, {}).get("text", "")))
         actions.addWidget(copy)
         actions.addStretch()
-        edit = QPushButton("Edit system / goals")
+        edit = QPushButton("Edit your system")
         edit.clicked.connect(lambda: self.tabs.setCurrentWidget(self.profile_tab))
         actions.addWidget(edit)
         request.box.addLayout(actions)
@@ -349,11 +407,11 @@ class BottlenecksPage(QWidget):
             sources.addWidget(button)
         information.content.addLayout(sources)
         layout.addWidget(information)
-        layout.addStretch()
-        self.tabs.addTab(page, "Upgrade advice" if mode == "needs" else "Compare a part")
+
 
     def _prices_tab(self):
         page, layout = scroll_page()
+        self.prices_tab = page
         search = Card("Find an exact part", "Search retailers in your browser, or load eBay offers below.")
         row = QHBoxLayout()
         self.price_query = QLineEdit()
@@ -544,8 +602,19 @@ class BottlenecksPage(QWidget):
             return
         self.series = series or {}
         report = adviser.pressure(self.series)
-        self.headline.setText(report["headline"])
-        self.coverage.setText("High readings are investigation signals, not a confirmed FPS limit.")
+        verdict = adviser.gaming_verdict(self.series)
+        self.headline.setText(verdict["headline"])
+        self.verdict_detail.setText(verdict["detail"])
+        self.verdict_next.setText("Next step: " + verdict["next"])
+        also = verdict["also"]
+        self.verdict_also.setText(("Also check: " + ", ".join(also) + ".") if also else "")
+        self.verdict_also.setVisible(bool(also))
+        badge = {"gpu": "Graphics-limited", "cpu": "Processor-limited", "balanced": "Balanced",
+                 "mixed": "Depends on the game"}.get(verdict["state"], "Needs more gaming data")
+        self.verdict_badge.setText(badge)
+        tone(self.verdict_badge, "warning" if verdict["state"] == "cpu" else "good" if verdict["state"] in ("gpu", "balanced") else "quiet")
+        tone(self.hero, "warning" if verdict["state"] == "cpu" or also else "accent")
+        self.coverage.setText(f"Based on about {verdict['minutes']:.0f} minutes of heavy load in this period. This shows which part works hardest; it does not measure FPS.")
         metrics = self.series.get("statistics", {}).get("metrics", {})
         for index, row in enumerate(report["rows"]):
             self.resource_cards[row["key"]].update_reading(row, metrics.get(row["key"], {}))
@@ -714,7 +783,7 @@ class BottlenecksPage(QWidget):
             self.status.setText("Choose or enter an exact component model before looking up prices.")
             return
         self.price_query.setText(candidate)
-        self.tabs.setCurrentIndex(4)
+        self.tabs.setCurrentWidget(self.prices_tab)
 
     def selected_price_reference(self):
         row = self.selected_offer

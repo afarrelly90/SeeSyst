@@ -57,14 +57,15 @@ def test_page_is_local_until_explicit_ai_request_and_has_ireland_gaming_defaults
     widget, analysis, _monitoring = page
     monkeypatch.setattr(module.adviser, "analyse", lambda *_: pytest.fail("must not call AI"))
     widget.show()
-    assert widget.tabs.count() == 5
+    assert widget.tabs.count() == 4
     assert widget.country.currentText() == "Ireland"
     assert widget.currency.currentText() == "EUR"
     assert widget.workload.currentText() == "Gaming"
     assert widget.budget.value() == 0
     assert not widget.needs_consent.isChecked()
     assert not widget.needs_run.isEnabled()
-    assert "CPU" in widget.headline.text()
+    assert "processor" in widget.headline.text()
+    assert widget.verdict_badge.text() == "Processor-limited"
     item = widget.pressure_table.item(0, 1)
     analysis.series_updated.emit({**analysis.current_series, "data_revision": "2"})
     assert widget.pressure_table.item(0, 1) is item
@@ -214,16 +215,22 @@ def test_price_search_is_explicit_tokens_are_session_only_and_country_change_cle
 def test_upgrade_tabs_use_compact_cards_and_keep_technical_setup_collapsed(page):
     from app.pages.upgrade_widgets import AdviceView
     widget, analysis, _monitoring = page
-    assert [widget.tabs.tabText(index) for index in range(5)] == [
-        "Overview", "Your system", "Upgrade advice", "Compare a part", "Find prices"]
+    assert [widget.tabs.tabText(index) for index in range(4)] == [
+        "Overview", "Your system", "Upgrade advice", "Find prices"]
+    widget.show_advice_mode("explore")
+    assert widget.tabs.currentWidget() is widget.advice_tab
+    assert widget.current_advice_mode() == "explore"
+    assert widget.advice_panels[0].isHidden() and not widget.advice_panels[1].isHidden()
     assert widget.hardware_details.body.isHidden()
     assert widget.api_details.body.isHidden()
     assert isinstance(widget.needs_output, AdviceView)
     assert len(widget.resource_cards) == 6
     card = widget.resource_cards["cpu_usage"]
     assert card.badge.text() == "Watch"
-    assert card.value.text() == "95.0% peak"
-    assert "100.0% of samples" in card.detail.text()
+    assert card.value.text() == "High 100.0% of the time"
+    assert "usually under 95%" in card.detail.text()
+    assert widget.resource_cards["ram_usage"].badge.text() == "OK"
+    assert widget.resource_cards["ram_usage"].action.isHidden()
     analysis.series_updated.emit({**analysis.current_series, "data_revision": "new"})
     assert widget.resource_cards["cpu_usage"] is card
 
