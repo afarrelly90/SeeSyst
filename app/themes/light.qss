@@ -21,3 +21,7 @@
 @upquietbg=#edf1f7;
 @upquiettext=#4b596e;
 @upbutton=#266f9c;
+@upcriticalbg=#fde3e3;
+@upcriticaltext=#a32020;
+@upgoodbg=#e1f4e6;
+@upgoodtext=#1d6b37;

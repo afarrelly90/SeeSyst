@@ -189,8 +189,8 @@ def test_focus_changes_reuse_widgets_and_keep_scroll_position_without_reading_da
 def test_background_refresh_keeps_existing_readings_selection_chart_view_and_scroll(analysis_page, qtbot):
     from PySide6.QtWidgets import QApplication
     page, _store, _units, _window = analysis_page
-    item = page.overview.findings_list.item(page.overview.findings_list.count() - 1)
-    page.overview.findings_list.setCurrentItem(item)
+    headline = page.overview.headline.text()
+    page.overview.weekly_details.toggle.setChecked(True)
     page.overview.details_button.setChecked(True)
     page.chart_tabs.setCurrentIndex(1)
     chart = page.plots["thermals"]
@@ -204,11 +204,12 @@ def test_background_refresh_keeps_existing_readings_selection_chart_view_and_scr
     page.refresh()
     assert page.current_series is series
     assert page.series_loading
-    assert page.overview.findings_list.currentItem() is item
+    assert page.overview.headline.text() == headline
     assert scrollbar.value() == position
     assert not page.ui.export_report_button.isEnabled()
     qtbot.waitUntil(lambda: not page.series_loading, timeout=5000)
-    assert page.overview.findings_list.currentItem() is item
+    assert page.overview.headline.text() == headline
+    assert page.overview.weekly_details.toggle.isChecked()
     assert page.overview.details_button.isChecked()
     assert page.chart_tabs.currentIndex() == 1
     assert chart.viewRange()[0] == pytest.approx([100, 200])

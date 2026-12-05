@@ -5,7 +5,7 @@ import json
 from app.services import ai_provider_service as ai
 from app.services import upgrade_catalog as catalog
 from app.services.hardware_inventory import text
-from app.services.telemetry_statistics import METRICS
+from app.services.telemetry_statistics import METRICS, SAMPLE_SECONDS
 
 LIMITATION = ("Pressure is measured; a CPU/GPU bottleneck is workload-dependent. FPS, frame times, per-core load, "
               "power limits and confirmed throttling are not recorded. Low total CPU load does not rule out a single-thread limit.")
@@ -28,7 +28,7 @@ def pressure(series):
         fraction = item.get("high_count", 0) / count if count else None
         signal = fraction is not None and count >= 100 and fraction >= .05
         threshold = METRICS[key][2]
-        reading = (f">={threshold}% in {fraction:.1%} of readings; peak {item['max']:.1f}%" if count else "No valid readings")
+        reading = (f">={threshold}% in {fraction:.1%} of readings; peak {min(item['max'], 100):.1f}%" if count else "No valid readings")
         rows.append({"key": key, "label": label, "signal": signal, "reading": reading, "threshold": threshold,
                      "status": "Pressure signal" if signal else "More readings needed" if count < 100 else "No repeated high readings",
                      "action": action if signal else "No purchase justified by this reading alone."})
@@ -53,6 +53,57 @@ def pressure(series):
                        "No repeated thermal pressure established; missing sensors and unobserved time remain unknown.",
             "coverage": f"{series.get('observed_seconds', 0) / 3600:.1f} hours observed ({series.get('coverage', 0):.0%} of the selected period).",
             "limitation": LIMITATION}
+
+
+HEAVY_LOAD_MINIMUM = 100  # paired readings (about five minutes) before judging a pattern
+
+
+def gaming_verdict(series):
+    """Plain-language answer to 'what limits my games?' from paired CPU/GPU readings.
+
+    Only qualitative wording is used: no bottleneck percentage or FPS promise.
+    """
+    statistics = series.get("statistics", {})
+    pairs = statistics.get("paired_load", {})
+    metrics = statistics.get("metrics", {})
+    cpu = pairs.get("cpu_busy_gpu_lower", 0)
+    gpu = pairs.get("gpu_busy_cpu_lower", 0)
+    both = pairs.get("both_busy", 0)
+    heavy = cpu + gpu + both
+    minutes = heavy * SAMPLE_SECONDS / 60
+    also = []
+    for key, label, threshold in (("ram_usage", "memory was often nearly full", .05),
+                                  ("gpu_memory_usage", "graphics memory was often nearly full", .05),
+                                  ("cpu_temp", "the processor ran hot", .05), ("gpu_temp", "the graphics card ran hot", .05)):
+        item = metrics.get(key, {})
+        if item.get("count", 0) >= 100 and item.get("high_count", 0) / item["count"] >= threshold:
+            also.append(label)
+    if not pairs.get("count"):
+        result = dict(state="unknown", headline="Play a game with monitoring on to see what limits it",
+                      detail="This needs readings where the processor and graphics card are measured at the same moment. None are recorded for this period yet.",
+                      next="Leave monitoring on while you play for at least 30 minutes, then come back here.")
+    elif heavy < HEAVY_LOAD_MINIMUM:
+        result = dict(state="unknown", headline="Not enough heavy gaming load recorded yet",
+                      detail=f"Only about {minutes:.0f} minutes of heavy processor or graphics load in this period, which is too little to show a pattern.",
+                      next="Leave monitoring on while you play your usual games for at least 30 minutes, then check again.")
+    elif gpu >= 2 * cpu and gpu >= both:
+        result = dict(state="gpu", headline="Your graphics card sets the pace in games",
+                      detail="In most heavy-load moments the graphics card was close to full use while the processor still had room to spare. This is the normal, healthy pattern for gaming.",
+                      next="For more FPS, lower graphics settings or resolution, or look at a faster graphics card. A faster processor alone is unlikely to help much.")
+    elif cpu >= 2 * gpu and cpu >= both:
+        result = dict(state="cpu", headline="Your processor may be holding back your graphics card",
+                      detail="In most heavy-load moments the processor was close to full use while the graphics card had room to spare.",
+                      next="Close background apps while gaming and check which apps use the processor. If it continues, a faster processor is the upgrade to look at; it may also need a new motherboard and memory.")
+    elif both >= max(cpu, gpu):
+        result = dict(state="balanced", headline="Processor and graphics card are both working hard",
+                      detail="Under heavy load both parts were usually close to full use at the same time, so neither one clearly holds the other back.",
+                      next="Your system is fairly balanced. Upgrading only one part may give a smaller gain than expected; check Upgrade advice before buying.")
+    else:
+        result = dict(state="mixed", headline="No single part consistently limits your games",
+                      detail="Sometimes the processor was the busier part and sometimes the graphics card, which usually means it depends on the game.",
+                      next="Check which games feel slow, and watch the Monitoring page while playing them to see which part is near full use.")
+    result.update(minutes=minutes, also=also)
+    return result
 
 
 def compatibility(profile, candidate):
@@ -103,6 +154,7 @@ def payload(series, profile, goals, mode, candidate=""):
                        "observed_hours": round(series.get("observed_seconds", 0) / 3600, 2),
                        "revision": series.get("data_revision")},
             "readings": metrics, "pressure": pressure(series),
+            "gaming_load_pattern": {key: value for key, value in gaming_verdict(series).items() if key in ("state", "minutes", "also")},
             "top_apps": {"observed_seconds": resources.get("observed_seconds"), "listed_appearances_only": apps},
             "compatibility_checks": compatibility(profile, candidate), "references": catalog.context(),
             "history_note": "Historical telemetry is not tagged to a hardware configuration and may predate a hardware change. Current inventory is not proof of what hardware produced older readings."}

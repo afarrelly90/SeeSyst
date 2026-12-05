@@ -16,6 +16,16 @@ from app.services.telemetry_store import read_analysis_buckets, read_legacy_dail
 from app.services.telemetry_statistics import METRICS, SAMPLE_SECONDS, merge_summaries, percentile
 from app.services.process_resources import read_history as read_process_history
 
+def duration_text(seconds):
+    """Readable sampled duration, e.g. '45 sec', '16 min', '2.4 hours'."""
+    seconds = max(0, seconds or 0)
+    if seconds < 60:
+        return f"{seconds:.0f} sec"
+    if seconds < 5400:
+        return f"{seconds / 60:.0f} min"
+    return f"{seconds / 3600:.1f} hours"
+
+
 class AnalysisService:
     analysis_keys = ("cpu_usage", "gpu_usage", "ram_usage", "disk_usage", "cpu_temp", "gpu_temp")
     metric_labels = {"cpu_usage": "CPU load", "gpu_usage": "GPU load", "ram_usage": "Memory used",
@@ -133,6 +143,10 @@ class AnalysisService:
         return f"{value:.1f}%"
 
     def overview_metrics(self, series):
+        """Card values: the average, plus the 95th percentile instead of a lone peak.
+
+        A single 100% peak is normal on any PC and says little on its own.
+        """
         metrics = series.get("statistics", {}).get("metrics", {})
         result = []
         for key in self.analysis_keys:
@@ -150,10 +164,14 @@ class AnalysisService:
                     status = "Brief high readings"
                 else:
                     status = "Below the alert level"
+            typical = percentile(item) if count else None
+            detail = ("Sensor unavailable or no history" if not count else
+                      f"Usually under {self.format_metric(key, typical)} · peak {self.format_metric(key, item['max'])}"
+                      if typical is not None else f"Peak {self.format_metric(key, item['max'])}")
             result.append(dict(key=key, label=self.metric_labels[key],
                                value=self.format_metric(key, item["sum"] / count if count else None),
-                               detail=f"Peak {self.format_metric(key, item['max'])}" if count else "Sensor unavailable or no history",
-                               status=status, severity=severity))
+                               detail=detail, status=status, severity=severity,
+                               high_fraction=fraction if count else None))
         return result
 
     def weekly_rows(self, series):
@@ -254,18 +272,21 @@ class AnalysisService:
                 "ram_usage": ("Memory pressure signal", "If the computer feels slow, check memory-heavy apps and available memory in Task Manager. Close unused apps before adding more work."),
                 "disk_usage": ("Storage capacity pressure", "Review large files or use Cleanup to choose what to remove. This measures space used, not disk speed."),
                 "cpu_usage": ("CPU frequently busy", "Check Task Manager during slowdowns to see which apps use the CPU. High usage can be expected during demanding tasks."),
-                "gpu_usage": ("GPU frequently busy", "Compare with what you were doing. Games and other demanding graphics tasks can use most of the GPU without indicating a fault."),
+                "gpu_usage": ("GPU frequently busy", "This is normal while gaming or rendering. If games feel slow, see Bottlenecks & upgrades for what limits them."),
             }[key]
             severity = "warning" if fraction >= 0.05 else "info"
+            if key == "gpu_usage":
+                # A busy GPU is what games are meant to do; it is context, not a problem.
+                severity = "info"
             if key not in ("cpu_usage", "gpu_usage") and fraction >= 0.1 and item["max"] >= critical:
                 severity = "critical"
-            add(title, f"{fraction:.1%} of valid readings at or above {threshold_text}; "
-                f"approximately {high * SAMPLE_SECONDS / 60:.1f} sampled minutes; observed peak {peak_text}.", action, severity)
+            add(title, f"At or above {threshold_text} for about {duration_text(high * SAMPLE_SECONDS)} "
+                f"({fraction:.1%} of readings). Highest: {peak_text}.", action, severity)
 
         if "gpu_usage" in focus:
             vram = metrics.get("gpu_memory_usage", {})
             if vram.get("count") and vram["high_count"] / vram["count"] >= 0.05:
-                add("VRAM pressure signal", f"VRAM reached {vram['max']:.1f}% utilisation.",
+                add("VRAM pressure signal", f"Graphics memory was at or above 90% in {vram['high_count'] / vram['count']:.1%} of readings. Highest: {min(vram['max'], 100):.0f}%.",
                     "Review texture settings or GPU-heavy applications for the affected workload.")
         if "ram_usage" in focus:
             available = metrics.get("ram_available_bytes", {})
