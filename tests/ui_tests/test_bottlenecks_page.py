@@ -7,6 +7,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QComboBox
 
 from app.pages import bottlenecks_page as module
+from app.pages import upgrade_widgets as upgrade_widgets_module
 from app.services.telemetry_statistics import add_sample
 
 
@@ -309,3 +310,16 @@ def test_extra_readings_describe_core_power_and_limits():
     assert "Graphics card power 200 W average" in text
     assert "at its power limit 100%" in text
     assert module.extra_readings({}) == ""
+
+
+def test_sensor_banner_uses_bundled_installer_when_available(page, monkeypatch):
+    widget, _analysis, _monitoring = page
+    calls = []
+    monkeypatch.setattr(upgrade_widgets_module, "install_pawnio", lambda window: calls.append(window) or True)
+    opened = []
+    widget.sensor_banner.open_url = opened.append
+    widget.sensor_banner.set_status({"level": "limited", "message": "CPU temperature needs PawnIO.",
+                                     "install_url": "https://pawnio.eu/", "can_install": True})
+    assert widget.sensor_banner.button.text() == "Install PawnIO (free)"
+    widget.sensor_banner.button.click()
+    assert len(calls) == 1 and opened == []

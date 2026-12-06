@@ -382,12 +382,13 @@ class SensorAccessBanner(Card):
         super().__init__(parent=parent)
         self.open_url = open_url
         self.url = None
+        self.can_install = False
         row = QHBoxLayout()
         self.title = text_label("Some hardware readings are unavailable", "section")
         row.addWidget(self.title, 1)
         self.button = QPushButton("Get PawnIO (free)")
         self.button.setProperty("upRole", "primary")
-        self.button.clicked.connect(lambda: self.url and self.open_url(self.url))
+        self.button.clicked.connect(self.on_button)
         row.addWidget(self.button)
         self.box.addLayout(row)
         self.message = text_label("", "muted")
@@ -397,6 +398,12 @@ class SensorAccessBanner(Card):
         tone(self, "warning")
         self.hide()
 
+    def on_button(self):
+        if self.can_install and install_pawnio(self.window()):
+            return
+        if self.url:
+            self.open_url(self.url)
+
     def set_status(self, status):
         level = (status or {}).get("level", "full")
         self.setVisible(level != "full")
@@ -405,10 +412,26 @@ class SensorAccessBanner(Card):
         self.url = status.get("install_url")
         self.title.setText("Hardware sensors are unavailable" if level == "basic" else "CPU temperature and power need a free driver")
         self.message.setText(status.get("message", ""))
+        self.can_install = bool(status.get("can_install"))
         command = status.get("install_command")
-        self.command.setText(f"Install it from the PawnIO website, or run: {command}. Then restart SeeSyst." if command else "")
-        self.command.setVisible(bool(command))
-        self.button.setVisible(bool(self.url))
+        if self.can_install:
+            self.button.setText("Install PawnIO (free)")
+            self.command.setText("SeeSyst includes the official signed installer. Windows asks for permission once.")
+        else:
+            self.button.setText("Get PawnIO (free)")
+            self.command.setText(f"Install it from the PawnIO website, or run: {command}. Then restart SeeSyst." if command else "")
+        self.command.setVisible(bool(self.command.text()))
+        self.button.setVisible(self.can_install or bool(self.url))
+
+
+def install_pawnio(window):
+    """Run the bundled PawnIO installer through the app's own prompt. False when this build has none."""
+    try:
+        from app.pawnio_setup import offer
+    except ImportError:
+        return False
+    offer(window, force=True)
+    return True
 
 
 class CheckRow(QWidget):
