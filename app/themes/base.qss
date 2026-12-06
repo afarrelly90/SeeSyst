@@ -45,15 +45,16 @@ QGroupBox#monitoring_page:hover {
 }
 
 
-/* -------- MONITORING STAT FRAMES -------- */
+/* -------- MONITORING STAT FRAMES (same look as the shared cards) -------- */
 QFrame#cpu_frame,
 QFrame#gpu_frame,
 QFrame#ram_frame,
 QFrame#disk_frame {
-    border: .125em solid @border;
-    border-radius: .5em;
-    margin-top: .5em;
-    padding-top: .5em;
+    background-color: @upcard;
+    border: 1px solid @border;
+    border-radius: 9px;
+    margin-top: 0;
+    padding: 4px;
     color: @text;
 }
 
@@ -61,32 +62,49 @@ QFrame#cpu_frame:hover,
 QFrame#gpu_frame:hover,
 QFrame#ram_frame:hover,
 QFrame#disk_frame:hover {
-    border: .125em solid @primary;
-    border-radius: .5em;
+    border: 1px solid @primary;
 }
 
-QWidget#cpu_load_gauge {
-    qproperty-lineColor: @primary;
-    qproperty-pathColor: @secondary;
-    qproperty-textColor: @text;
-    qproperty-lineWidth: 10;
-    qproperty-pathWidth: 10;
-    qproperty-textRatio: 11;
-    qproperty-textFont: "Segoe UI";
-    qproperty-centerTextPrefix: "Load";
+QFrame#cpu_frame QWidget, QFrame#gpu_frame QWidget,
+QFrame#ram_frame QWidget, QFrame#disk_frame QWidget {
+    background: transparent;
+    border: none;
 }
 
-QWidget#gpu_load_gauge {
-    qproperty-lineColor: @primary;
-    qproperty-pathColor: @secondary;
-    qproperty-textColor: @text;
-    qproperty-lineWidth: 10;
-    qproperty-pathWidth: 10;
-    qproperty-textRatio: 11;
-    qproperty-textFont: "Segoe UI";
-    qproperty-centerTextPrefix: "Load";
+QFrame#cpu_frame QLabel#cpu_label, QFrame#gpu_frame QLabel#gpu_label,
+QFrame#ram_frame QLabel#ram_label, QFrame#disk_frame QLabel#disk_label {
+    font-size: 13pt;
+    font-weight: 600;
 }
 
+QFrame#cpu_frame QProgressBar, QFrame#gpu_frame QProgressBar {
+    background: @upquietbg;
+    border: none;
+    border-radius: 3px;
+    min-height: 6px;
+    max-height: 6px;
+}
+
+QFrame#ram_frame QProgressBar, QFrame#disk_frame QProgressBar {
+    background: @upquietbg;
+    border: none;
+    border-radius: 6px;
+    min-height: 22px;
+    max-height: 22px;
+    font-size: 9pt;
+    font-weight: 600;
+    color: #ffffff;
+}
+
+QFrame#cpu_frame QProgressBar::chunk, QFrame#gpu_frame QProgressBar::chunk {
+    background: @primary;
+    border-radius: 3px;
+}
+
+QFrame#ram_frame QProgressBar::chunk, QFrame#disk_frame QProgressBar::chunk {
+    background: @primary;
+    border-radius: 6px;
+}
 
 
 /* ========== BUTTONS & INTERACTIONS ========== */
@@ -205,9 +223,32 @@ QFrame[card="card"],
 QFrame#history_card,
 QFrame#total_cleanups,
 QFrame#total_alerts,
-QFrame#total_space_freed {
-    border: .0625em solid @border;
-    border-radius: .625em;
+QFrame#total_space_freed,
+QFrame#overview_frame,
+QFrame#targets_frame_outer,
+QFrame#results_frame_outer {
+    background-color: @upcard;
+    border: 1px solid @border;
+    border-radius: 9px;
+}
+
+/* Inside designer cards, plain containers and text take the card colour. */
+QFrame#history_card QFrame, QFrame#history_card QLabel, QFrame#history_card QCheckBox,
+QFrame#total_cleanups QLabel, QFrame#total_alerts QLabel, QFrame#total_space_freed QLabel,
+QFrame#overview_frame QFrame, QFrame#overview_frame QLabel,
+QFrame#targets_frame_outer QFrame, QFrame#targets_frame_outer QLabel, QFrame#targets_frame_outer QCheckBox,
+QFrame#results_frame_outer QFrame, QFrame#results_frame_outer QLabel, QFrame#results_frame_outer QCheckBox {
+    background-color: transparent;
+    border: none;
+}
+
+QFrame#overview_frame QProgressBar {
+    background: @upquietbg;
+    border: none;
+    border-radius: 6px;
+    min-height: 22px;
+    max-height: 22px;
+    font-weight: 600;
 }
 
 /* Group boxes (app tables on Monitoring and Analysis) match the card style. */
@@ -631,11 +672,11 @@ QLabel[upRole="title"] { font-size: 16pt; font-weight: 700; }
 QLabel[upRole="metric"] { font-size: 16pt; font-weight: 600; }
 QLabel[upRole="muted"], QLabel[upRole="eyebrow"] { color: @upmuted; }
 QLabel[upRole="eyebrow"] { font-size: 9pt; font-weight: 600; }
-QLabel[upRole="badge"] { background: @upquietbg; color: @upquiettext; border-radius: 5px; padding: 3px 8px; font-size: 8pt; font-weight: 600; }
-QLabel[upRole="badge"][tone="warning"] { background: @upwarningbg; color: @upwarningtext; }
-QLabel[upRole="badge"][tone="critical"] { background: @upcriticalbg; color: @upcriticaltext; }
-QLabel[upRole="badge"][tone="good"] { background: @upgoodbg; color: @upgoodtext; }
-QLabel[upRole="badge"][tone="accent"] { background: @upbutton; color: #ffffff; }
+QLabel[upRole="badge"], QFrame[upRole="card"] QLabel[upRole="badge"], QWidget#dash_page QLabel[upRole="badge"] { background: @upquietbg; color: @upquiettext; border-radius: 5px; padding: 3px 8px; font-size: 8pt; font-weight: 600; }
+QLabel[upRole="badge"][tone="warning"], QFrame[upRole="card"] QLabel[upRole="badge"][tone="warning"], QWidget#dash_page QLabel[upRole="badge"][tone="warning"] { background: @upwarningbg; color: @upwarningtext; }
+QLabel[upRole="badge"][tone="critical"], QFrame[upRole="card"] QLabel[upRole="badge"][tone="critical"], QWidget#dash_page QLabel[upRole="badge"][tone="critical"] { background: @upcriticalbg; color: @upcriticaltext; }
+QLabel[upRole="badge"][tone="good"], QFrame[upRole="card"] QLabel[upRole="badge"][tone="good"], QWidget#dash_page QLabel[upRole="badge"][tone="good"] { background: @upgoodbg; color: @upgoodtext; }
+QLabel[upRole="badge"][tone="accent"], QFrame[upRole="card"] QLabel[upRole="badge"][tone="accent"], QWidget#dash_page QLabel[upRole="badge"][tone="accent"] { background: @upbutton; color: #ffffff; }
 QFrame[upRole="meter"] { background: @upquietbg; border: none; border-radius: 3px; }
 QFrame[upRole="meterFill"] { background: @primary; border: none; border-radius: 3px; }
 QFrame[upRole="meterFill"][tone="warning"] { background: @upwarningtext; }
@@ -660,3 +701,13 @@ QWidget#bottlenecks_page QLineEdit, QWidget#bottlenecks_page QComboBox,
 QWidget#bottlenecks_page QSpinBox, QWidget#bottlenecks_page QDoubleSpinBox { background: @bg; border: 1px solid @border; border-radius: 5px; min-height: 28px; padding: 3px 7px; }
 QWidget#bottlenecks_page QCheckBox, QWidget#bottlenecks_page QRadioButton,
 QFrame[upRole="card"] QCheckBox, QFrame[upRole="card"] QRadioButton { background: transparent; }
+
+/* Live tiles, metric tones and clickable cards (Dashboard and Monitoring). */
+QFrame[upRole="card"][clickable="true"]:hover { border: 1px solid @primary; }
+QLabel[upRole="metric"][tone="warning"] { color: @upwarningtext; }
+QLabel[upRole="metric"][tone="critical"] { color: @upcriticaltext; }
+QLabel[upRole="metric"][tone="quiet"] { color: @upmuted; }
+QWidget#dash_page QListWidget[dashlist="true"] { background: transparent; border: none; font-size: 10pt; padding: 0; }
+QWidget#dash_page QListWidget[dashlist="true"]::item { padding: 4px 0; }
+QFrame[upRole="card"] QCheckBox { spacing: 6px; }
+QFrame[upRole="card"] QGraphicsView { background: transparent; border: none; }

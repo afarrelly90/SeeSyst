@@ -1,10 +1,11 @@
 """Reusable upgrade-page cards. Provider text is always displayed as plain text."""
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QEasingCurve, QVariantAnimation
 from PySide6.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QToolButton, QVBoxLayout, QHBoxLayout,
     QGridLayout, QScrollArea, QRadioButton,
 )
 
+from app.pages.motion import VALUE_MS, animations_enabled
 from app.services.telemetry_statistics import percentile
 from app.services.upgrade_presentation import advice_model, plain, short_lead
 
@@ -81,10 +82,25 @@ class Meter(QFrame):
         self.fill = QFrame(self)
         self.fill.setProperty("upRole", "meterFill")
         self.fraction = 0.0
+        self.shown = 0.0
+        self.animation = QVariantAnimation(self)
+        self.animation.setDuration(VALUE_MS)
+        self.animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.animation.valueChanged.connect(self._show)
 
     def set_value(self, fraction, state="accent"):
         self.fraction = max(0.0, min(1.0, fraction or 0.0))
         tone(self.fill, state)
+        self.animation.stop()
+        if self.isVisible() and animations_enabled() and abs(self.fraction - self.shown) > 0.005:
+            self.animation.setStartValue(self.shown)
+            self.animation.setEndValue(self.fraction)
+            self.animation.start()
+        else:
+            self._show(self.fraction)
+
+    def _show(self, value):
+        self.shown = float(value)
         self._place()
 
     def resizeEvent(self, event):
@@ -92,7 +108,7 @@ class Meter(QFrame):
         self._place()
 
     def _place(self):
-        width = int(self.width() * self.fraction)
+        width = int(self.width() * self.shown)
         self.fill.setGeometry(0, 0, width, self.height())
         self.fill.setVisible(width > 0)
 

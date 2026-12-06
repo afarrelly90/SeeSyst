@@ -4,9 +4,11 @@ from datetime import datetime, timedelta
 import pyqtgraph as pg
 from PySideExtn.RoundProgressBar import RoundProgressBar
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QCursor
+from PySide6.QtGui import QColor, QCursor, QPalette
 from PySide6.QtWidgets import QWidget, QComboBox, QLabel, QHBoxLayout, QVBoxLayout, QToolTip
 
+from app.pages.motion import smooth_values
+from app.services.utilities import apply_neutral_plot_theme
 from app.services.utilities import hover_tip_allowed
 from app.services.monitoring_service import MAX_HISTORY_POINTS as DEFAULT_MAX_HISTORY_POINTS
 from app.services.utilities import configure_plot_curve_rendering
@@ -96,6 +98,7 @@ class StatsPage:
         self.setup_gpu_graphs()
         self.setup_ram_graphs()
         self.setup_load_gauges()
+        self.polish_overview()
         # make stat cards clickable
         self.bind_card_clicks()
 
@@ -411,7 +414,48 @@ class StatsPage:
         self.install_round_gauge(self.ui.horizontalLayout_7, self.ui.gpu_load_bar, self.gpu_load_gauge)
         self.ui.gpu_load_bar = self.gpu_load_gauge
 
+    def theme_gauge(self, gauge):
+        """The gauge paints with plain colours, so follow the current theme's text colour."""
+        if not hasattr(gauge, "pathColor") or not hasattr(gauge, "palette"):
+            return
+        text = gauge.palette().color(QPalette.ColorRole.WindowText)
+        if getattr(gauge, "_themed_for", None) == text.rgb():
+            return
+        gauge._themed_for = text.rgb()
+        dark = text.lightness() > 128
+        gauge.textColor = QColor(text)
+        gauge.pathColor = QColor(48, 57, 70) if dark else QColor(222, 227, 234)
+        gauge.lineColor = QColor(60, 147, 197)
+        gauge.update()
+
+    def polish_overview(self):
+        """Card-style headings, one plain subtitle and gliding bars and gauges."""
+        subtitle = getattr(self.ui, "monitoring_subtitle", None)
+        if subtitle is not None:
+            subtitle.setMaximumWidth(16777215)
+            subtitle.setText("Live readings from your PC. Click a card for charts and history.")
+        names = {"cpu_label": "Processor", "gpu_label": "Graphics card", "ram_label": "Memory", "disk_label": "Storage"}
+        for attr, text in names.items():
+            label = getattr(self.ui, attr, None)
+            if label is not None:
+                label.setMaximumWidth(16777215)
+                label.setText(text)
+        for attr in ("cpu_temp_bar", "cpu_fan_bar", "cpu_clock_bar", "gpu_temp_bar", "gpu_fan_bar",
+                     "gpu_clock_bar", "ram_bar", "disk_bar", "cpu_load_bar", "gpu_load_bar"):
+            widget = getattr(self.ui, attr, None)
+            if widget is not None and hasattr(widget, "setValue"):
+                smooth_values(widget)
+        fan_row = getattr(self.ui, "horizontalLayout_9", None)
+        fan_value = getattr(self.ui, "gpu_fan_value", None)
+        if fan_row is not None and fan_value is not None:
+            fan_row.setAlignment(fan_value, Qt.AlignmentFlag.AlignVCenter)
+        for attr in ("cpu_frame", "gpu_frame", "ram_frame", "disk_frame"):
+            frame = getattr(self.ui, attr, None)
+            if frame is not None:
+                frame.setToolTip("Click for charts and history")
+
     def apply_load_gauge_style(self, gauge, value):
+        self.theme_gauge(gauge)
         gauge.setValue(int(value) if isinstance(value, (int, float)) else 0)
 
     def create_area_curve(self, plot_widget, color, width=2, fill_alpha=52):
@@ -969,17 +1013,7 @@ class StatsPage:
         QToolTip.showText(QCursor.pos(), f"{best_name}: {value_text}", plot_widget)
 
     def apply_plot_theme(self, plot_widget):
-        palette = self.ui.monitoring_page.palette()
-        panel_color = palette.color(self.ui.monitoring_page.backgroundRole())
-        text_color = palette.color(self.ui.monitoring_page.foregroundRole())
-
-        plot_widget.setBackground(panel_color)
-        plot_widget.showGrid(x=False, y=True, alpha=0.15)
-
-        for axis_name in ('left', 'bottom'):
-            axis = plot_widget.getAxis(axis_name)
-            axis.setPen(pg.mkPen(text_color, width=1))
-            axis.setTextPen(pg.mkPen(text_color))
+        apply_neutral_plot_theme(plot_widget)
 
     def create_filter_dropdown(self):
         container = QHBoxLayout()

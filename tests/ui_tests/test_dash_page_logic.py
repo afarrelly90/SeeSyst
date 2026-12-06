@@ -310,3 +310,25 @@ def test_update_greeting_and_on_data_cleared_delegate_expected_actions():
     page.refresh_dashboard = lambda: calls.append("refreshed")
     page.on_data_cleared()
     assert calls == ["cleared", "refreshed"]
+
+
+def test_breakdown_state_maps_service_sentences_to_badges():
+    assert dash_mod.breakdown_state("CPU: Stable usage with no critical alerts.")[:2] == ("OK", "good")
+    assert dash_mod.breakdown_state("GPU: Elevated usage at 85.0% with manageable temperatures.")[:2] == ("Watch", "warning")
+    assert dash_mod.breakdown_state("Disk: Critically full at 95.0% - cleanup recommended immediately.")[:2] == ("Alert", "critical")
+    assert dash_mod.breakdown_state("RAM: No telemetry available right now.") == ("No data", "quiet", "No reading yet.")
+
+
+def test_trend_line_joins_averages_and_skips_missing_values():
+    text = "Average CPU: 22.1%\nAverage RAM: Unavailable\nAverage Disk: 71.0%\nDisk usage stayed mostly stable in this window."
+    assert dash_mod.trend_line(text) == (
+        "Averages in this window: CPU: 22.1%, Disk: 71.0%. Disk usage stayed mostly stable in this window."
+    )
+
+
+def test_tile_tone_uses_usage_and_temperature_limits():
+    assert dash_mod.tile_tone("cpu", {}) == "quiet"
+    assert dash_mod.tile_tone("cpu", {"cpu": 40, "cpu_temp": 60}) == "accent"
+    assert dash_mod.tile_tone("cpu", {"cpu": 40, "cpu_temp": 85}) == "warning"
+    assert dash_mod.tile_tone("gpu", {"gpu": 96}) == "critical"
+    assert dash_mod.tile_tone("disk", {"disk": 82}) == "warning"

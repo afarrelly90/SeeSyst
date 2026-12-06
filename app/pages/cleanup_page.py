@@ -2,7 +2,7 @@ from datetime import datetime
 from time import monotonic
 from PySide6.QtCore import Qt, QSortFilterProxyModel, QThread, Signal, QObject, QSettings
 from PySide6.QtGui import QBrush, QColor, QStandardItemModel, QStandardItem
-from PySide6.QtWidgets import QAbstractItemView, QMessageBox, QHeaderView
+from PySide6.QtWidgets import QAbstractItemView, QMessageBox, QHeaderView, QSizePolicy
 from app.services.cleanup_service import (
     get_disk_usage,
     get_cleanup_targets,
@@ -86,6 +86,10 @@ class CleanupPage(QObject):
         self.cleaning = False
         self.current_sort_column = 1  # track the current sort column (default size)
         self.current_sort_order = Qt.SortOrder.DescendingOrder  # track current sort order
+        # The designer spacer is 1331 px wide, which forces a sideways scrollbar on smaller windows.
+        spacer = getattr(ui, "cleanup_vspacer", None)
+        if spacer is not None and hasattr(spacer, "changeSize"):
+            spacer.changeSize(0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
 
         self.update_disk_usage()
 

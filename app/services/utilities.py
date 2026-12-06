@@ -196,3 +196,18 @@ def add_messageBox_sync(app):
     app.installEventFilter(icon_filter)
     setattr(app, "message_box_icon_filter", icon_filter)
     return icon_filter
+
+
+PLOT_AXIS_COLOR = "#8c96a6"
+
+
+def apply_neutral_plot_theme(plot_widget, grid_alpha=0.15):
+    """Transparent plot on a neutral axis colour, so charts follow whichever card or theme they sit on."""
+    import pyqtgraph as pg
+
+    plot_widget.setBackground(None)
+    plot_widget.showGrid(x=False, y=True, alpha=grid_alpha)
+    for axis_name in ("left", "bottom"):
+        axis = plot_widget.getAxis(axis_name)
+        axis.setPen(pg.mkPen(PLOT_AXIS_COLOR, width=1))
+        axis.setTextPen(pg.mkPen(PLOT_AXIS_COLOR))

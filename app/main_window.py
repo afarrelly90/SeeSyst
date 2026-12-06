@@ -15,6 +15,7 @@ from app.pages.dash_page import DashPage
 from app.pages.cleanup_page import CleanupPage
 from app.pages.history_page import HistoryPage
 from app.pages.settings_page import SettingsPage
+from app.pages.motion import fade_in
 from app.services.alert_service import AlertService
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QAction
@@ -67,6 +68,7 @@ class MainWindow(QMainWindow):
         self.ui.history_button.clicked.connect(lambda: self.show_page(self.ui.history_page, self.ui.history_button))
         self.ui.analysis_button.clicked.connect(lambda: self.show_page(self.ui.analysis_page, self.ui.analysis_button))
         self.ui.bottlenecks_button.clicked.connect(self.open_bottlenecks)
+        self.ui.stacked_widget.currentChanged.connect(self.animate_page_change)
 
         # only enable tray in production (frozen exe), not in development
         self.is_production = getattr(sys, 'frozen', False)
@@ -355,6 +357,10 @@ class MainWindow(QMainWindow):
         self.sidebar_animation.setEndValue(QSize(target_width, current_max_size.height()))
 
         self.sidebar_animation.start()
+
+    def animate_page_change(self, _index):
+        if self.isVisible():
+            fade_in(self.ui.stacked_widget.currentWidget())
 
     def show_page(self, page_widget, button):
         self.ui.stacked_widget.setCurrentWidget(page_widget)
