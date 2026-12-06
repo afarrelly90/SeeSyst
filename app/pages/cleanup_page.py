@@ -4,8 +4,8 @@ import traceback
 from datetime import datetime
 from time import monotonic
 
-from PySide6.QtCore import Qt, QSortFilterProxyModel, QThread, Signal, QObject, QSettings
-from PySide6.QtGui import QStandardItemModel, QStandardItem, QPalette
+from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QThread, QTimer, Signal, QObject, QSettings
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView, QMessageBox, QHeaderView, QHBoxLayout, QGridLayout, QVBoxLayout, QWidget,
 )
@@ -26,8 +26,6 @@ from app.services.database_service import (
 from app.services.settings_service import cleanup_history_enabled
 from app.services.utilities import show_inline_status
 
-PATH_ROLE = Qt.ItemDataRole.UserRole + 1
-ENTRY_ROLE = Qt.ItemDataRole.UserRole + 2
 NAME, SIZE, MODIFIED, CATEGORY, LOCATION = range(5)
 PROGRESS_INTERVAL = 0.15
 
@@ -77,7 +75,10 @@ class ScanWorker(QObject):
         except Exception as e:  # pylint: disable=broad-except
             self.error.emit(str(e))
             return
-        self.finished.emit(results)
+        if self.cancel_requested and not results:
+            self.finished.emit([])
+            return
+        self.finished.emit(build_rows(results))
 
 
 class CleanupWorker(QObject):
@@ -115,6 +116,136 @@ class CleanupWorker(QObject):
         self.finished.emit(*result)
 
 
+class ResultRow:
+    """One scan result, formatted once (in the scan thread) so the table only looks values up."""
+    __slots__ = ("uid", "name", "size", "size_label", "mtime", "modified_label", "category", "location",
+                 "path", "original", "is_dir", "extra_paths", "check_mtime", "skipped", "name_key", "location_key")
+
+    def __init__(self, uid, item):
+        path = str(item.get("path", ""))
+        self.uid = uid
+        self.path = path
+        self.size = int(item.get("size", 0) or 0)
+        self.size_label = size_text(self.size)
+        mtime = item.get("mtime")
+        modified = item.get("modified")
+        if mtime is None and isinstance(modified, datetime):
+            try:
+                mtime = modified.timestamp()
+            except (OSError, OverflowError, ValueError):
+                mtime = 0.0
+        self.mtime = float(mtime or 0.0)
+        self.modified_label = modified.strftime("%d/%m/%Y %H:%M") if isinstance(modified, datetime) else ""
+        self.name = str(item.get("name", "") or os.path.basename(path))
+        self.original = str(item.get("original") or "")
+        self.location = ntpath.dirname(self.original) if self.original else os.path.dirname(path)
+        self.category = str(item.get("category", ""))
+        self.is_dir = bool(item.get("is_dir"))
+        self.extra_paths = list(item.get("extra_paths") or [])
+        self.check_mtime = item.get("check_mtime")
+        self.skipped = ""
+        self.name_key = self.name.lower()
+        self.location_key = self.location.lower()
+
+    def entry(self):
+        return {"row": self.uid, "path": self.path, "size": self.size, "is_dir": self.is_dir,
+                "extra_paths": list(self.extra_paths), "check_mtime": self.check_mtime}
+
+
+def build_rows(results):
+    rows = []
+    for item in results:
+        try:
+            rows.append(ResultRow(len(rows), item))
+        except Exception:  # pylint: disable=broad-except
+            continue  # one odd file never stops the rest from showing
+    return rows
+
+
+class ResultsModel(QAbstractTableModel):
+    """Plain list-backed table: tens of thousands of rows load, sort and shrink in one reset."""
+    HEADERS = ("Name", "Size", "Modified", "Type", "Location")
+    SORT_KEYS = (lambda r: r.name_key, lambda r: r.size, lambda r: r.mtime,
+                 lambda r: r.category, lambda r: r.location_key)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rows = []
+        self.muted = None
+        self.sort_column = SIZE
+        self.sort_order = Qt.SortOrder.DescendingOrder
+
+    def rowCount(self, parent=QModelIndex()):  # pylint: disable=invalid-name
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):  # pylint: disable=invalid-name
+        return 0 if parent.isValid() else len(self.HEADERS)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):  # pylint: disable=invalid-name
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole and 0 <= section < 5:
+            return self.HEADERS[section]
+        return None
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or index.row() >= len(self.rows):
+            return None
+        row = self.rows[index.row()]
+        column = index.column()
+        if role == Qt.ItemDataRole.DisplayRole:
+            return (row.name, row.size_label, row.modified_label, row.category, row.location)[column]
+        if role == Qt.ItemDataRole.ToolTipRole:
+            tip = row.original or row.path
+            if column == CATEGORY:
+                tip = CATEGORY_HELP.get(row.category, row.category)
+            return f"Skipped ({row.skipped}): {tip}" if row.skipped else tip
+        if role == Qt.ItemDataRole.TextAlignmentRole:
+            horizontal = Qt.AlignmentFlag.AlignRight if column == SIZE else Qt.AlignmentFlag.AlignLeft
+            return int(horizontal | Qt.AlignmentFlag.AlignVCenter)
+        if role == Qt.ItemDataRole.ForegroundRole and row.skipped and self.muted is not None:
+            return self.muted
+        if role == Qt.ItemDataRole.UserRole:
+            return self.SORT_KEYS[column](row)
+        return None
+
+    def sort(self, column, order=Qt.SortOrder.AscendingOrder):
+        if not 0 <= column < 5:
+            return
+        self.sort_column, self.sort_order = column, order
+        self.layoutAboutToBeChanged.emit()
+        self.rows.sort(key=self.SORT_KEYS[column], reverse=order == Qt.SortOrder.DescendingOrder)
+        self.layoutChanged.emit()
+
+    def set_rows(self, rows):
+        self.beginResetModel()
+        self.rows = list(rows)
+        self.rows.sort(key=self.SORT_KEYS[self.sort_column], reverse=self.sort_order == Qt.SortOrder.DescendingOrder)
+        self.endResetModel()
+
+    def clear(self):
+        self.set_rows([])
+
+    def remove_uids(self, uids):
+        uids = set(uids)
+        if not uids:
+            return
+        self.beginResetModel()
+        self.rows = [row for row in self.rows if row.uid not in uids]
+        self.endResetModel()
+
+    def mark_skipped(self, paths_and_reasons):
+        changed = False
+        for row in self.rows:
+            reason = paths_and_reasons.get(row.path)
+            if reason:
+                row.skipped = reason
+                changed = True
+        if changed and self.rows:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self.rows) - 1, 4))
+
+    def total_size(self):
+        return sum(row.size for row in self.rows)
+
+
 def hide_layout_item(item):
     widget = item.widget()
     if widget is not None:
@@ -148,11 +279,11 @@ class CleanupPage(QObject):
         self.current_sort_column = SIZE
         self.current_sort_order = Qt.SortOrder.DescendingOrder
 
-        self.results_model = QStandardItemModel(0, 5)
-        self.results_model.setHorizontalHeaderLabels(["Name", "Size", "Modified", "Type", "Location"])
-        self.results_proxy = QSortFilterProxyModel()
-        self.results_proxy.setSourceModel(self.results_model)
-        self.results_proxy.setSortRole(Qt.ItemDataRole.UserRole)
+        self.results_model = ResultsModel()
+        self.selection_timer = QTimer(self.ui.resultsTable)
+        self.selection_timer.setSingleShot(True)
+        self.selection_timer.setInterval(60)
+        self.selection_timer.timeout.connect(self.update_selection_summary)
 
         self.build_layout()
         self.setup_table()
@@ -313,7 +444,8 @@ class CleanupPage(QObject):
 
     def setup_table(self):
         table = self.ui.resultsTable
-        table.setModel(self.results_proxy)
+        table.setModel(self.results_model)
+        self.results_model.muted = table.palette().color(QPalette.ColorRole.PlaceholderText)
         table.setSortingEnabled(False)  # the header click handler sorts
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -322,6 +454,7 @@ class CleanupPage(QObject):
         table.setWordWrap(False)
         table.setShowGrid(False)
         table.verticalHeader().setVisible(False)
+        table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         table.verticalHeader().setDefaultSectionSize(28)
         header = table.horizontalHeader()
         header.setMinimumSectionSize(70)
@@ -335,11 +468,11 @@ class CleanupPage(QObject):
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(True)
         header.sectionClicked.connect(self.on_header_clicked)
-        self.results_proxy.sort(self.current_sort_column, self.current_sort_order)
+        self.results_model.sort(self.current_sort_column, self.current_sort_order)
         header.setSortIndicator(self.current_sort_column, self.current_sort_order)
         selection = table.selectionModel()
         if selection is not None:
-            selection.selectionChanged.connect(self.update_selection_summary)
+            selection.selectionChanged.connect(lambda *_a: self.selection_timer.start())
 
     # ---------- small state helpers ----------
 
@@ -355,7 +488,8 @@ class CleanupPage(QObject):
 
     def update_buttons(self):
         busy = self.scanning or self.cleaning
-        has_selection = bool(self.selected_source_rows()) if not busy else False
+        selection = self.ui.resultsTable.selectionModel()
+        has_selection = bool(selection is not None and selection.hasSelection()) and not busy
         has_rows = self.results_model.rowCount() > 0
         self.ui.scan_button.setEnabled(not self.cleaning)
         self.ui.scan_button.setText("Cancel scan" if self.scanning else "Scan")
@@ -417,12 +551,16 @@ class CleanupPage(QObject):
             self.clean_selected()
 
     def select_all_items(self):
-        if self.results_proxy.rowCount() == 0:
+        if self.results_model.rowCount() == 0:
             return
         self.ui.resultsTable.selectAll()
+        self.selection_timer.stop()
+        self.update_selection_summary()
 
     def deselect_all_items(self):
         self.ui.resultsTable.clearSelection()
+        self.selection_timer.stop()
+        self.update_selection_summary()
 
     def cancel_scan(self):
         if self.scan_worker is None:
@@ -451,7 +589,7 @@ class CleanupPage(QObject):
         else:
             self.current_sort_column = index
             self.current_sort_order = Qt.SortOrder.DescendingOrder
-        self.results_proxy.sort(self.current_sort_column, self.current_sort_order)
+        self.results_model.sort(self.current_sort_column, self.current_sort_order)
         self.ui.resultsTable.horizontalHeader().setSortIndicator(self.current_sort_column, self.current_sort_order)
 
     def update_disk_usage(self):
@@ -498,7 +636,7 @@ class CleanupPage(QObject):
         self.scanning = True
         self.scanned_roots = [path for _label, path in targets]
         self.set_status("Scanning…")
-        self.results_model.removeRows(0, self.results_model.rowCount())
+        self.results_model.clear()
         self.refresh_results_summary()
         self.show_results_state(False)
         progress_bar = self.ui.scan_clean_progress
@@ -524,46 +662,6 @@ class CleanupPage(QObject):
     def on_scan_progress(self, count, size):
         if self.scanning and not (self.scan_worker and self.scan_worker.cancel_requested):
             self.set_status(f"Scanning… {plural(int(count), 'file')} found, {size_text(size)}")
-
-    def make_row(self, item):
-        def cell(text, sort_value, align=Qt.AlignmentFlag.AlignLeft, tip=None):
-            entry = QStandardItem(text)
-            entry.setEditable(False)
-            entry.setToolTip(tip or text)
-            entry.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
-            entry.setData(sort_value, Qt.ItemDataRole.UserRole)
-            return entry
-
-        path = str(item.get("path", ""))
-        size = int(item.get("size", 0) or 0)
-        mtime = item.get("mtime")
-        modified = item.get("modified")
-        if mtime is None and isinstance(modified, datetime):
-            try:
-                mtime = modified.timestamp()
-            except (OSError, OverflowError, ValueError):
-                mtime = 0.0
-        modified_text = modified.strftime("%d/%m/%Y %H:%M") if isinstance(modified, datetime) else ""
-        name = str(item.get("name", "") or os.path.basename(path))
-        original = item.get("original") or ""
-        location = ntpath.dirname(original) if original else os.path.dirname(path)
-        category = str(item.get("category", ""))
-        name_item = cell(name, name.lower(), tip=original or path)
-        name_item.setData(path, PATH_ROLE)
-        name_item.setData({
-            "path": path,
-            "size": size,
-            "is_dir": bool(item.get("is_dir")),
-            "extra_paths": list(item.get("extra_paths") or []),
-            "check_mtime": item.get("check_mtime"),
-        }, ENTRY_ROLE)
-        return [
-            name_item,
-            cell(size_text(size), size, Qt.AlignmentFlag.AlignRight),
-            cell(modified_text, float(mtime or 0.0)),
-            cell(category, category.lower(), tip=CATEGORY_HELP.get(category, category)),
-            cell(location, location.lower(), tip=path),
-        ]
 
     def on_scan_finished(self, results):
         cancelled = bool(self.scan_worker and self.scan_worker.cancel_requested)
@@ -594,21 +692,8 @@ class CleanupPage(QObject):
             self.finish_scan_ui()
 
     def fill_results(self, results):
-        table = self.ui.resultsTable
-        table.setUpdatesEnabled(False)
-        self.results_proxy.setDynamicSortFilter(False)
-        try:
-            self.results_model.removeRows(0, self.results_model.rowCount())
-            for item in results:
-                try:
-                    row = self.make_row(item)
-                except Exception:  # pylint: disable=broad-except
-                    continue  # one odd file never stops the rest from showing
-                self.results_model.appendRow(row)
-        finally:
-            self.results_proxy.setDynamicSortFilter(True)
-            self.results_proxy.sort(self.current_sort_column, self.current_sort_order)
-            table.setUpdatesEnabled(True)
+        rows = results if results and isinstance(results[0], ResultRow) else build_rows(results)
+        self.results_model.set_rows(rows)
         has_rows = self.results_model.rowCount() > 0
         self.show_results_state(has_rows)
         self.refresh_results_summary()
@@ -635,26 +720,20 @@ class CleanupPage(QObject):
     # ---------- clean ----------
 
     def selected_source_rows(self):
+        """Row positions in the table, read from selection ranges so select-all stays instant."""
         selection = self.ui.resultsTable.selectionModel()
         if selection is None or not selection.hasSelection():
             return []
-        return sorted({self.results_proxy.mapToSource(index).row() for index in selection.selectedRows()})
+        rows = set()
+        for selected in selection.selection():
+            rows.update(range(selected.top(), selected.bottom() + 1))
+        return sorted(row for row in rows if row < self.results_model.rowCount())
 
-    def entry_for_row(self, source_row):
-        name_item = self.results_model.item(source_row, NAME)
-        if name_item is None:
+    def entry_for_row(self, row):
+        if not 0 <= row < len(self.results_model.rows):
             return None
-        entry = dict(name_item.data(ENTRY_ROLE) or {})
-        path = entry.get("path") or name_item.data(PATH_ROLE)
-        if not path:
-            path_item = self.results_model.item(source_row, LOCATION)
-            path = path_item.text() if path_item is not None else ""
-        if not path:
-            return None
-        size_item = self.results_model.item(source_row, SIZE)
-        size_value = size_item.data(Qt.ItemDataRole.UserRole) if size_item is not None else 0
-        entry.update({"row": source_row, "path": path, "size": int(size_value or 0)})
-        return entry
+        result = self.results_model.rows[row]
+        return result.entry() if result.path else None
 
     def update_selection_summary(self, *_args):
         rows = self.selected_source_rows()
@@ -662,10 +741,8 @@ class CleanupPage(QObject):
             self.update_buttons()
             return
         if rows:
-            total = 0
-            for row in rows:
-                size_item = self.results_model.item(row, SIZE)
-                total += int(size_item.data(Qt.ItemDataRole.UserRole) or 0) if size_item is not None else 0
+            data = self.results_model.rows
+            total = sum(data[row].size for row in rows)
             self.selection_label.setText(f"{plural(len(rows), 'item')} selected, {size_text(total)}")
         else:
             self.selection_label.setText("Select files to clean." if self.results_model.rowCount() else "")
@@ -686,7 +763,7 @@ class CleanupPage(QObject):
             return
 
         total = sum(entry["size"] for entry in entries)
-        permanent = any(self.row_category(entry["row"]) == "Recycle Bin" for entry in entries)
+        permanent = any(self.results_model.rows[row].category == "Recycle Bin" for row in source_rows)
         note = "\n\nRecycle Bin items are removed for good." if permanent else ""
         confirm = QMessageBox.question(
             parent,
@@ -720,44 +797,31 @@ class CleanupPage(QObject):
         self.clean_thread.started.connect(self.clean_worker.run)
         self.clean_thread.start()
 
-    def row_category(self, source_row):
-        item = self.results_model.item(source_row, CATEGORY)
-        return item.text() if item is not None else ""
-
     def on_cleanup_progress(self, current, total):
         self.set_status(f"Cleaning… {current:,} of {total:,}")
         if total > 0:
             self.ui.scan_clean_progress.setValue(int(current / total * 100))
 
     def remove_result_rows(self, rows_to_delete):
-        valid_rows = []
+        """rows_to_delete holds the ids the cleaner reports back (ResultRow.uid)."""
+        uids = set()
         for row in rows_to_delete or []:
             try:
-                valid_rows.append(int(row))
+                uids.add(int(row))
             except (TypeError, ValueError):
                 continue
-        for row in sorted(set(valid_rows), reverse=True):
-            if 0 <= row < self.results_model.rowCount():
-                self.results_model.removeRow(row)
+        self.results_model.remove_uids(uids)
 
     def model_total_size(self):
-        total = 0
-        for row in range(self.results_model.rowCount()):
-            size_item = self.results_model.item(row, SIZE)
-            total += int(size_item.data(Qt.ItemDataRole.UserRole) or 0) if size_item is not None else 0
-        return total
+        return self.results_model.total_size()
 
     def refresh_results_summary(self):
-        remaining_items = self.results_model.rowCount()
-        remaining_size_bytes = 0
+        rows = self.results_model.rows
+        remaining_items = len(rows)
         by_category = {}
-        for row in range(remaining_items):
-            size_item = self.results_model.item(row, SIZE)
-            size = int(size_item.data(Qt.ItemDataRole.UserRole) or 0) if size_item is not None else 0
-            remaining_size_bytes += size
-            category = self.row_category(row)
-            by_category[category] = by_category.get(category, 0) + size
-
+        for row in rows:
+            by_category[row.category] = by_category.get(row.category, 0) + row.size
+        remaining_size_bytes = sum(by_category.values())
         self.ui.items_found.setText(f"Items found: {remaining_items}")
         self.ui.total_size.setText(f"Total size: {size_text(remaining_size_bytes)}")
         if hasattr(self, "results_badge"):
@@ -768,29 +832,10 @@ class CleanupPage(QObject):
             self.update_selection_summary()
 
     def find_result_row_by_path(self, path):
-        if not path:
-            return None
-        target_path = str(path)
-        for row in range(self.results_model.rowCount()):
-            name_item = self.results_model.item(row, NAME)
-            if name_item is not None and name_item.data(PATH_ROLE) == target_path:
-                return row
-            path_item = self.results_model.item(row, LOCATION)
-            if path_item is not None and path_item.text() == target_path:
-                return row
+        for index, row in enumerate(self.results_model.rows):
+            if row.path == str(path):
+                return index
         return None
-
-    def mark_row_skipped(self, row, reason="Could not be deleted"):
-        muted = self.ui.resultsTable.palette().color(QPalette.ColorRole.PlaceholderText) \
-            if hasattr(self.ui.resultsTable, "palette") else None
-        for column in range(self.results_model.columnCount()):
-            item = self.results_model.item(row, column)
-            if item is None:
-                continue
-            base_tip = item.data(PATH_ROLE) or item.toolTip() or item.text()
-            item.setToolTip(f"Skipped ({reason}): {base_tip}")
-            if muted is not None:
-                item.setForeground(muted)
 
     def on_cleanup_finished(self, removed, size_deleted, rows_to_delete, failed_entries=None):
         cancelled = bool(self.clean_worker and self.clean_worker.cancel_requested)
@@ -799,10 +844,8 @@ class CleanupPage(QObject):
             size_deleted = int(size_deleted)
             failed_entries = failed_entries or []
             self.remove_result_rows(rows_to_delete or [])
-            for failed_entry in failed_entries:
-                row = self.find_result_row_by_path(failed_entry.get("path"))
-                if row is not None:
-                    self.mark_row_skipped(row, failed_entry.get("error") or "Could not be deleted")
+            self.results_model.mark_skipped({str(entry.get("path")): entry.get("error") or "Could not be deleted"
+                                             for entry in failed_entries if entry.get("path")})
             self.ui.resultsTable.clearSelection()
             self.refresh_results_summary()
             if cancelled:

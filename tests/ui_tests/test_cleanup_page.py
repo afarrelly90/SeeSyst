@@ -3,6 +3,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMainWindow, QMessageBox
 
 from app.pages import cleanup_page
@@ -113,10 +114,11 @@ def test_files_that_could_not_be_deleted_stay_listed_with_the_reason(page, qtbot
     page.select_all_items()
     rows = page.selected_source_rows()
     page.cleaning = True
-    page.on_cleanup_finished(1, 20, [r for r in rows if page.entry_for_row(r)["path"] != locked],
-                             [{"path": locked, "error": "File could not be deleted"}])
+    done = [page.entry_for_row(r)["row"] for r in rows if page.entry_for_row(r)["path"] != locked]
+    page.on_cleanup_finished(1, 20, done, [{"path": locked, "error": "File could not be deleted"}])
     assert page.results_model.rowCount() == 1
-    assert page.results_model.item(0, 0).toolTip().startswith("Skipped (File could not be deleted)")
+    tip = page.results_model.data(page.results_model.index(0, 0), Qt.ItemDataRole.ToolTipRole)
+    assert tip.startswith("Skipped (File could not be deleted)")
     assert "1 file skipped" in page.ui.status_text.text()
     assert not page.cleaning and page.ui.scan_button.isEnabled()
 
@@ -186,3 +188,24 @@ def test_size_text_thresholds():
     assert cleanup_page.size_text(2048) == "2.00 KB"
     assert cleanup_page.size_text(5 * 1024 ** 2) == "5.00 MB"
     assert cleanup_page.size_text(3 * 1024 ** 3) == "3.00 GB"
+
+
+def test_fifty_thousand_results_load_select_sort_and_shrink_quickly(page, qtbot):
+    now = time.time()
+    results = [{"name": f"f{i}.tmp", "path": f"/x/d{i % 300}/f{i}.tmp", "size": (i * 7919) % 10 ** 7,
+                "mtime": now - i, "category": ("Temp", "Logs", "App Caches")[i % 3]} for i in range(50000)]
+    rows = cleanup_page.build_rows(results)
+    page.scanning = True
+    started = time.perf_counter()
+    page.on_scan_finished(rows)
+    page.select_all_items()
+    page.update_selection_summary()
+    page.on_header_clicked(0)
+    page.select_all_items()
+    selected = page.selected_source_rows()
+    page.cleaning = True
+    page.on_cleanup_finished(25000, 0, [page.entry_for_row(r)["row"] for r in selected[:25000]], [])
+    elapsed = time.perf_counter() - started
+    assert page.results_model.rowCount() == 25000
+    assert not page.scanning and not page.cleaning
+    assert elapsed < 5, elapsed
