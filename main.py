@@ -39,9 +39,12 @@ def main():
         index = sys.argv.index("--check-sensors")
         try:
             system_service.initialize_hardware()
+            sensors = system_service.get_sensors()
             result = {"backend": system_service.monitoring_backend_available,
-                      "sensors": len(system_service.get_sensors()),
-                      "access": system_service.sensor_access_status()}
+                      "sensors": len(sensors),
+                      "access": system_service.sensor_access_status(),
+                      "readings": [[str(hw.HardwareType), str(s.SensorType), str(s.Name), s.Value]
+                                   for hw, s in sensors]}
             system_service.close_hardware()
             code = 0 if result["backend"] else 1
         except Exception as exc:
@@ -117,6 +120,10 @@ def main():
         window.hide()
     else:
         window.show()
+        if is_production:
+            # One-time offer to install the bundled PawnIO driver for temperatures and fans.
+            from app import pawnio_setup
+            pawnio_setup.offer_later(window)
     sys.exit(app.exec())
 
 

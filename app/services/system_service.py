@@ -22,6 +22,7 @@ SENSOR_LAYOUT_REFRESH = 100
 _assembly_resolver = None
 _sensor_layout = None
 _layout_age = 0
+_layout_signature_cache = None
 
 
 class HardwareInfo:
@@ -118,6 +119,7 @@ def close_hardware():
     monitoring_backend_available = gpu_nvml_available = False
     _backend_initialized = False
     _sensor_layout = None
+    _name_cache.clear()
 
 
 def sensor_access_status():
@@ -150,15 +152,29 @@ def _read_layout():
     return layout
 
 
+def _layout_signature():
+    """Sensor counts per hardware node. LibreHardwareMonitor activates many
+    sensors (CPU temperatures, fans that start spinning, GPU D3D loads) only
+    after an Update() returns a value, so the list grows after startup."""
+    counts = []
+    for hw in computer.Hardware:
+        counts.append(len(hw.Sensors))
+        for sub in hw.SubHardware:
+            counts.append(len(sub.Sensors))
+    return tuple(counts)
+
+
 def get_sensors():
     """One pass over .NET: refresh hardware, then copy each sensor value once."""
-    global _sensor_layout, _layout_age
+    global _sensor_layout, _layout_age, _layout_signature_cache
     initialize_hardware()
     if computer is None:
         return []
     update_hardware()
-    if _sensor_layout is None or _layout_age >= SENSOR_LAYOUT_REFRESH:
+    signature = _layout_signature()
+    if _sensor_layout is None or _layout_age >= SENSOR_LAYOUT_REFRESH or signature != _layout_signature_cache:
         _sensor_layout = _read_layout()
+        _layout_signature_cache = signature
         _layout_age = 0
     _layout_age += 1
     return [(info, SensorReading(sensor_type, name, s.Value)) for info, s, sensor_type, name in _sensor_layout]
@@ -449,6 +465,17 @@ def get_gpu_fan_lhm(sensors):
                 return s.Value
     return None
 
+def get_gpu_temp_nvml():
+    """GPU core temperature from the NVIDIA driver; needs no PawnIO."""
+    if not gpu_nvml_available:
+        return None
+    try:
+        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+        return float(pynvml.nvmlDeviceGetTemperature(handle, 0))  # NVML_TEMPERATURE_GPU
+    except Exception:
+        return None
+
+
 def get_gpu_fan_nvml():
     if not gpu_nvml_available:
         return None
@@ -603,6 +630,8 @@ def get_system_stats(previousdisk_io_snapshot=None):
 
     gpu_name = get_gpu_name()
     gpu_load, gpu_temp = get_gpu_stats(gpu_sensors)
+    if gpu_temp is None:
+        gpu_temp = get_gpu_temp_nvml()
     gpu_memory_usage = get_gpu_memory_usage(gpu_sensors)
     gpu_clock = get_gpu_clock_speed(gpu_sensors)
     gpu_max_clock = get_gpu_max_clock(gpu_sensors)

@@ -30,6 +30,8 @@ class MonitoringService(QObject):
     _clear_requested = Signal()
     _stop_requested = Signal()
     _resources_requested = Signal(bool)
+    sensor_setup_finished = Signal(dict)
+    _pawnio_install_requested = Signal()
 
     def __init__(self, auto_start=True, background=True, require_consent=False):
         super().__init__()
@@ -60,6 +62,8 @@ class MonitoringService(QObject):
             self._clear_requested.connect(self.worker.clear)
             self._stop_requested.connect(self.worker.stop)
             self._resources_requested.connect(self.worker.set_resources_enabled)
+            self._pawnio_install_requested.connect(self.worker.install_pawnio)
+            self.worker.sensor_setup_finished.connect(self.sensor_setup_finished)
             self.worker.ready.connect(self._accept_history)
             self.worker.collected.connect(self._accept_stats)
             self.worker.resources_collected.connect(self._accept_resources)
@@ -127,6 +131,17 @@ class MonitoringService(QObject):
         self.data_cleared.emit()
         self.latest_resources = {}
         self.resources_updated.emit({})
+
+    def install_pawnio(self):
+        """Install the bundled PawnIO driver off the GUI thread, then reopen sensors.
+
+        Only call after the user has agreed. Completion arrives on sensor_setup_finished.
+        """
+        if self.background:
+            self._pawnio_install_requested.emit()
+            return
+        from app.services import monitoring_worker
+        self.sensor_setup_finished.emit(monitoring_worker.install_pawnio_and_reload())
 
     def shutdown(self):
         if self.thread is not None and self.thread.isRunning():

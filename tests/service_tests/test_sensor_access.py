@@ -52,3 +52,31 @@ def test_cleanup_removes_only_our_services_and_files(tmp_path, monkeypatch):
 def test_cleanup_is_a_no_op_off_windows(monkeypatch):
     monkeypatch.setattr(sensor_access, "_winreg", lambda: None)
     assert sensor_access.cleanup_legacy_winring0() == {"services": [], "files": []}
+
+
+def test_bundled_pawnio_installer_is_the_official_file():
+    assert sensor_access.bundled_installer_ok()
+    assert sensor_access.status(True, lambda: None)["can_install"] is True
+    assert sensor_access.status(True, lambda: "2.2.0")["can_install"] is False
+
+
+def test_install_pawnio_runs_the_verified_installer_silently(monkeypatch, tmp_path):
+    monkeypatch.setattr(sensor_access, "pawnio_version", lambda: None)
+    calls = []
+    ok = sensor_access.install_pawnio(run=lambda args: calls.append(args) or types.SimpleNamespace(returncode=0))
+    assert ok["ok"] and not ok["reboot"]
+    assert calls[0][1:] == ["-install", "-silent"] and calls[0][0].endswith("PawnIO_setup.exe")
+    reboot = sensor_access.install_pawnio(run=lambda _args: types.SimpleNamespace(returncode=3010))
+    assert reboot["ok"] and reboot["reboot"]
+    assert not sensor_access.install_pawnio(run=lambda _args: types.SimpleNamespace(returncode=5))["ok"]
+    boom = sensor_access.install_pawnio(run=lambda _args: (_ for _ in ()).throw(OSError("blocked")))
+    assert not boom["ok"] and "blocked" in boom["message"]
+    fake = tmp_path / "PawnIO_setup.exe"
+    fake.write_bytes(b"not the real installer")
+    tampered = sensor_access.install_pawnio(path=str(fake), run=lambda _args: calls.append("ran"))
+    assert not tampered["ok"] and "ran" not in calls
+
+
+def test_install_pawnio_skips_when_already_installed(monkeypatch):
+    monkeypatch.setattr(sensor_access, "pawnio_version", lambda: "2.2.0")
+    assert sensor_access.install_pawnio(run=lambda _args: 1 / 0)["ok"]

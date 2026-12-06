@@ -140,3 +140,41 @@ def test_sensor_access_status_reports_level(monkeypatch):
     monkeypatch.setattr(system_service, "monitoring_backend_available", True)
     status = system_service.sensor_access_status()
     assert status["level"] == "limited" and status["install_url"] and status["winring0"] is False
+
+
+def test_pawnio_install_reopens_sensors_on_success(monkeypatch):
+    from app.services import monitoring_worker, sensor_access
+    calls = []
+    monkeypatch.setattr(sensor_access, "install_pawnio", lambda: {"ok": True, "reboot": False, "message": "done"})
+    monkeypatch.setattr(system_service, "close_hardware", lambda: calls.append("close"))
+    monkeypatch.setattr(system_service, "initialize_hardware", lambda: calls.append("open"))
+    monkeypatch.setattr(system_service, "sensor_access_status", lambda: {"level": "full"})
+    result = monitoring_worker.install_pawnio_and_reload()
+    assert calls == ["close", "open"] and result["status"]["level"] == "full"
+    calls.clear()
+    monkeypatch.setattr(sensor_access, "install_pawnio", lambda: {"ok": True, "reboot": True, "message": "restart"})
+    monitoring_worker.install_pawnio_and_reload()
+    assert calls == []
+
+
+def test_sensor_layout_rebuilds_when_new_sensors_activate(monkeypatch):
+    hw_type, sensor_type = patch_types(monkeypatch)
+    reads = []
+    cpu = FakeHardware(hw_type.Cpu, "CPU", [CountingSensor(sensor_type.Load, "CPU Total", 5.0, reads)])
+    monkeypatch.setattr(system_service, "computer", types.SimpleNamespace(Hardware=[cpu]))
+    monkeypatch.setattr(system_service, "_sensor_layout", None)
+    monkeypatch.setattr(system_service, "initialize_hardware", lambda: None)
+    assert len(system_service.get_sensors()) == 1
+    cpu.Sensors.append(CountingSensor(sensor_type.Temperature, "Core Average", 55.0, reads))
+    assert [s.Name for _hw, s in system_service.get_sensors()] == ["CPU Total", "Core Average"]
+
+
+def test_gpu_temperature_falls_back_to_nvml(monkeypatch):
+    class Nvml:
+        nvmlDeviceGetHandleByIndex = staticmethod(lambda _i: "h")
+        nvmlDeviceGetTemperature = staticmethod(lambda _h, _sensor: 63)
+    monkeypatch.setattr(system_service, "gpu_nvml_available", True)
+    monkeypatch.setattr(system_service, "pynvml", Nvml, raising=False)
+    assert system_service.get_gpu_temp_nvml() == 63.0
+    monkeypatch.setattr(system_service, "gpu_nvml_available", False)
+    assert system_service.get_gpu_temp_nvml() is None

@@ -20,6 +20,8 @@ a = Analysis(
         ('icons', 'icons'),
         ('ui', 'ui'),
         ('app/updater/install.ps1', 'app/updater'),
+        # Official signed PawnIO installer, run only after the user agrees.
+        ('app/drivers/PawnIO_setup.exe', 'app/drivers'),
     ] + np_datas + pg_datas,
     hiddenimports=[
         'PySide6',

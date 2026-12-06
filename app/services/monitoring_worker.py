@@ -16,6 +16,23 @@ DB_BATCH_SAMPLES = 10
 logger = logging.getLogger(__name__)
 
 
+def install_pawnio_and_reload():
+    from app.services import sensor_access
+    result = sensor_access.install_pawnio()
+    if result.get("ok") and not result.get("reboot"):
+        try:
+            # Reopen LibreHardwareMonitor so it picks up the new driver.
+            system_service.close_hardware()
+            system_service.initialize_hardware()
+        except Exception:
+            logger.exception("Could not reopen hardware sensors after installing PawnIO")
+    try:
+        result["status"] = system_service.sensor_access_status()
+    except Exception:
+        logger.exception("Could not read sensor access status")
+    return result
+
+
 class MonitoringWorker(QObject):
     ready = Signal(list)
     collected = Signal(dict)
@@ -23,6 +40,7 @@ class MonitoringWorker(QObject):
     failed = Signal(str)
     cleared = Signal()
     stopped = Signal()
+    sensor_setup_finished = Signal(dict)
 
     def __init__(self, running=False, resources_enabled=True):
         super().__init__()
@@ -143,6 +161,11 @@ class MonitoringWorker(QObject):
             self.store.flush()
         except Exception:
             logger.exception("Could not write monitoring samples")
+
+    @Slot()
+    def install_pawnio(self):
+        """Runs on the worker thread, which owns the hardware handles."""
+        self.sensor_setup_finished.emit(install_pawnio_and_reload())
 
     @Slot()
     def clear(self):

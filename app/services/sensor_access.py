@@ -11,6 +11,7 @@ Without PawnIO, SeeSyst keeps working: CPU/RAM/disk load come from Windows,
 and GPU load, temperature, clocks and fans come from the GPU vendor driver.
 """
 import glob
+import hashlib
 import logging
 import os
 import subprocess
@@ -21,6 +22,9 @@ logger = logging.getLogger(__name__)
 
 PAWNIO_URL = "https://pawnio.eu/"
 PAWNIO_WINGET = "winget install namazso.PawnIO"
+PAWNIO_SETUP = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "drivers", "PawnIO_setup.exe"))
+PAWNIO_SETUP_SHA256 = "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
+ERROR_SUCCESS_REBOOT_REQUIRED = 3010
 PAWNIO_UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO"
 WINRING0_SERVICES = ("WinRing0_1_2_0", "WinRing0x64", "WinRing0")
 LEGACY_DRIVER_NAME = "LibreHardwareMonitorLib.sys"
@@ -50,14 +54,14 @@ def pawnio_version():
     return None
 
 
-def status(backend_available, version_reader=pawnio_version):
+def status(backend_available, version_reader=None):
     """Describe what the monitoring backend can read, for the UI to show.
 
     level: 'full' (PawnIO present), 'limited' (no PawnIO: no CPU temperature,
     CPU clocks/power or motherboard fans), or 'basic' (sensor library not
     loaded: Windows counters only).
     """
-    version = version_reader()
+    version = (version_reader or pawnio_version)()
     installed = version is not None
     if not backend_available:
         level = "basic"
@@ -70,7 +74,7 @@ def status(backend_available, version_reader=pawnio_version):
         level = "limited"
         message = ("CPU temperature, CPU power and motherboard fan readings need the free PawnIO driver. "
                    "GPU readings and CPU, memory and disk load work without it.")
-    return {"level": level, "pawnio_installed": installed, "pawnio_version": version or None,
+    return {"level": level, "pawnio_installed": installed, "can_install": not installed and bundled_installer_ok(), "pawnio_version": version or None,
             "message": message, "install_url": PAWNIO_URL if level != "full" else None,
             "install_command": PAWNIO_WINGET if level != "full" else None,
             "winring0": False}
@@ -158,3 +162,60 @@ def cleanup_legacy_winring0(run=_run_sc):
     if removed["services"] or removed["files"]:
         logger.info("Removed WinRing0 leftovers from an older SeeSyst version: %s", removed)
     return removed
+
+
+_installer_checks = {}
+
+
+def bundled_installer_ok(path=PAWNIO_SETUP):
+    """The bundled installer exists and is the exact official file we shipped."""
+    try:
+        key = (path, os.path.getmtime(path))
+    except OSError:
+        return False
+    if key not in _installer_checks:
+        _installer_checks[key] = _hash_matches(path)
+    return _installer_checks[key]
+
+
+def _hash_matches(path):
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest() == PAWNIO_SETUP_SHA256
+    except OSError:
+        return False
+
+
+def install_pawnio(path=None, run=None, timeout=180):
+    """Run the bundled official PawnIO installer silently. Call only after user consent.
+
+    Returns {"ok": bool, "reboot": bool, "message": str}. Never raises.
+    SeeSyst already runs elevated, so no further UAC prompt appears.
+    """
+    if sys.platform != "win32" and run is None:
+        return {"ok": False, "reboot": False, "message": "PawnIO is only available on Windows."}
+    path = path or PAWNIO_SETUP
+    if pawnio_version() is not None:
+        return {"ok": True, "reboot": False, "message": "PawnIO is already installed."}
+    if not bundled_installer_ok(path):
+        return {"ok": False, "reboot": False,
+                "message": "The bundled PawnIO installer is missing or was changed, so it was not run."}
+    if run is None:
+        def run(args):
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            return subprocess.run(args, capture_output=True, timeout=timeout, creationflags=flags, check=False)
+    try:
+        result = run([path, "-install", "-silent"])
+    except Exception as exc:
+        logger.exception("PawnIO installer failed to start")
+        return {"ok": False, "reboot": False, "message": f"The PawnIO installer could not run: {exc}"}
+    code = int(getattr(result, "returncode", 1))
+    if code == 0:
+        return {"ok": True, "reboot": False, "message": "PawnIO installed. Temperatures and fan speeds are now available."}
+    if code == ERROR_SUCCESS_REBOOT_REQUIRED:
+        return {"ok": True, "reboot": True,
+                "message": "PawnIO installed. Restart Windows to finish, then temperatures and fan speeds will appear."}
+    return {"ok": False, "reboot": False, "message": f"The PawnIO installer reported error {code}."}
